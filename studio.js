@@ -67,6 +67,11 @@ const Studio = {
         });
         this.selectPatch(this.current, false);
         this.drawScope();
+        // Fetch the small piano starter set once the page is idle, unless data saving is on.
+        if(!navigator.connection?.saveData){
+            const preload=()=>PianoSamples.preload();
+            window.requestIdleCallback?requestIdleCallback(preload,{timeout:3000}):setTimeout(preload,1500);
+        }
         document.querySelectorAll('.modal').forEach(modal => {
             modal.setAttribute('role','dialog'); modal.setAttribute('aria-modal','true');
             modal.setAttribute('aria-label', modal.id === 'cthulhuModal' ? 'Step sequencer' : 'Wavetable editor');
@@ -94,8 +99,6 @@ const Studio = {
         $('resetTuning').addEventListener('click', () => { TuningSystem.divisions=12; $('tuningPreset').value=''; $('referencePitch').value=440; });
     },
     arrangeControls() {
-        const newCollection=document.createElement('button');newCollection.dataset.collection='new';newCollection.textContent='New';newCollection.setAttribute('aria-pressed','false');
-        document.querySelector('[data-collection="favorites"]').before(newCollection);
         ['Piano','Mallet'].forEach(category=>{const button=document.createElement('button');button.dataset.category=category;button.textContent=category==='Mallet'?'Mallets':'Piano';button.setAttribute('aria-pressed','false');document.querySelector('.category-list').append(button);});
         const touch=document.createElement('label');touch.className='keyboard-layout touch-control';
         touch.innerHTML='Touch <select id="playVelocity" aria-label="Playing strength"><option value=".4">Soft</option><option value=".72" selected>Natural</option><option value="1">Firm</option></select>';
@@ -104,7 +107,7 @@ const Studio = {
         const playingHelp=document.createElement('p');playingHelp.textContent='Sustain keeps released notes ringing. Hold Shift for a momentary pedal, or click Sustain to latch it. Touch selects soft, natural, or firm strikes for the computer keyboard. A MIDI keyboard uses its own velocity and sustain pedal.';$('helpDialog').append(playingHelp);
         const groups = [...document.querySelectorAll('#controlSource > .control-group')];
         const byName = new Map(groups.map(group => [group.querySelector('h2').textContent, group]));
-        const move = (names, target) => names.forEach((name,i) => { const group=byName.get(name); group.querySelector('h2').dataset.number=String(i+1).padStart(2,'0'); $(target).append(group); });
+        const move = (names, target) => names.forEach(name => $(target).append(byName.get(name)));
         move(['Oscillator','Unison','Filter','Envelope'], 'panel-sound');
         move(['Delay','Chorus & Drive','EQ','Master'], 'panel-effects');
         move(['Arpeggiator','Trance Gate','Sidechain'], 'panel-rhythm');
@@ -163,12 +166,13 @@ const Studio = {
         $('retryPiano').hidden=!piano||PianoSamples.state!=='error';
         $('instrumentStatus').textContent=!piano?'Try Soft and Firm touch for different character.':
             PianoSamples.state==='ready'?'Stereo piano · three recorded playing strengths':
+            PianoSamples.playable?(PianoSamples.state==='error'?'Ready to play. Some detail could not load.':`Ready to play · adding detail ${Math.round(PianoSamples.loaded/PianoSamples.total*100)}%`):
             PianoSamples.state==='error'?'Piano recordings could not load. Retry to play this sound.':
-            `Loading piano… ${Math.round(PianoSamples.loaded/PianoSamples.total*100)}%`;
+            `Loading piano… ${Math.round(PianoSamples.core.filter(job=>PianoSamples.buffers.has(job.key)).length/PianoSamples.core.length*100)}%`;
     },
     async prepareInstrument() {
         if($('synthMode').value!=='instrument'||!InstrumentVoice.isPiano($('instrumentType').value))return true;
-        try{await PianoSamples.load(Synth.audioContext);this.updateInstrumentStatus();return true;}
+        try{await PianoSamples.loadPlayable(Synth.audioContext);this.updateInstrumentStatus();return true;}
         catch(error){console.warn('Piano loading failed:',error.message);this.updateInstrumentStatus();return false;}
     },
     enableAudio() {
@@ -198,7 +202,6 @@ const Studio = {
     filteredPatches() {
         const q=$('presetSearch').value.trim().toLowerCase();
         return this.patches().filter(p => (this.collection!=='favorites'||this.favorites.has(p.id)) &&
-            (this.collection!=='new'||p.newSound) &&
             (this.collection!=='user'||p.id.startsWith('user:')) && (this.category==='All'||p.category===this.category) &&
             `${p.name} ${p.category} ${p.character}`.toLowerCase().includes(q));
     },
@@ -319,12 +322,15 @@ const Studio = {
     },
     down(source,notes,velocity=Number($('playVelocity').value)) {
         if(!this.enableAudio())return;
-        if($('synthMode').value==='instrument'&&InstrumentVoice.isPiano($('instrumentType').value)&&PianoSamples.state!=='ready'){
+        if($('synthMode').value==='instrument'&&InstrumentVoice.isPiano($('instrumentType').value)&&!PianoSamples.playable){
             this.prepareInstrument();this.toast('The piano is loading. It will be ready in a moment.');return;
         }
-        if(this.sources.has(source)){if(this.hold)this.up(source,true);return;}
+        // A second press without a key-up means the browser missed the key-up.
+        if(this.sources.has(source)){this.up(source,true);if(this.hold)return;}
         const shifted=notes.map(note=>applyOctaveShift(note));this.sources.set(source,shifted);
-        shifted.forEach(note=>{const count=this.noteOwners.get(note)||0;this.noteOwners.set(note,count+1);if(!count)Voice.play(note,false,velocity);});
+        shifted.forEach(note=>{const count=this.noteOwners.get(note)||0;this.noteOwners.set(note,count+1);
+            // Two keys can share a note. Each press sounds; arpeggiators only need it once.
+            if(!count||!SynthState.arpeggiator.isOn&&!SynthState.cthulhu.enabled)Voice.play(note,false,velocity);});
     },
     up(source,force=false) {
         if(this.hold&&!force)return;const notes=this.sources.get(source);if(!notes)return;this.sources.delete(source);
@@ -382,7 +388,7 @@ const Studio = {
         if(!this.enableAudio())return;
         const request=this.demoRequest=(this.demoRequest||0)+1;
         this.demoLoading=true;
-        if($('synthMode').value==='instrument'&&InstrumentVoice.isPiano($('instrumentType').value)&&PianoSamples.state!=='ready')$('demoButton').textContent='■ Cancel loading';
+        if($('synthMode').value==='instrument'&&InstrumentVoice.isPiano($('instrumentType').value)&&!PianoSamples.playable)$('demoButton').textContent='■ Cancel loading';
         const prepared=await this.prepareInstrument();
         if(request!==this.demoRequest)return;
         if(!prepared){this.stopDemo();return;}
@@ -450,6 +456,7 @@ const Studio = {
             const el=$(id);if(!el||!Object.hasOwn(PATCH_DEFAULTS,id))continue;
             if(el.type==='checkbox')settings[id]=value===true;
             else if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===String(value)))settings[id]=value;}
+            else if(id==='patchLevel')settings[id]=clamp(value,-24,24,0);
             else settings[id]=clamp(value,el.min===''?-Infinity:Number(el.min),el.max===''?Infinity:Number(el.max),PATCH_DEFAULTS[id]);
         }
         if(raw.__version!==2&&raw.filterCutoff!==undefined)settings.filterCutoff=20*Math.pow(1000,(Number(settings.filterCutoff)-20)/19980);

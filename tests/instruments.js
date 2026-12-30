@@ -53,9 +53,8 @@ async function checkInstruments(frame,report) {
     for(let i=24000;i<48000;i++)lateEnergy+=late[i]*late[i];
     report(Math.sqrt(lateEnergy/24000)>.005,'Electric-piano strikes retain their attack after the audio clock has been running');
     for(const voice of [...InstrumentVoice.active])voice.dispose();
-    doc.querySelector('[data-collection="new"]').click();
-    report(doc.querySelectorAll('#presetList .preset-row').length===12,'New collection shows all 12 additions');
     Studio.collection='all';Studio.updateFilters();
+    report(doc.querySelectorAll('#presetList .preset-row').length===FACTORY_PATCHES.length&&!doc.querySelector('.preset-tag,[data-collection="new"]'),'The library lists every factory sound without status labels');
 
     const bank=Object.create(PianoSamples);
     Object.assign(bank,{buffers:new Map(),state:'idle',promise:null,loaded:0,total:1,roots:[60],layers:[8]});
@@ -66,6 +65,22 @@ async function checkInstruments(frame,report) {
         report(bank.load()===firstLoad,'Concurrent piano requests share one loading operation');
         await firstLoad.catch(()=>{});
         report(bank.state==='error'&&bank.promise===null,'A missing recording leaves a recoverable loading error');
+    }finally{win.fetch=fetchOriginal;}
+    const starter=Object.create(PianoSamples);
+    Object.assign(starter,{buffers:new Map(),pending:new Map(),waiting:[],state:'idle',promise:null,loaded:0});
+    const gates=[];
+    try{
+        // Hold back everything except the starter set: notes must already be playable.
+        const names=new Set(starter.core.map(job=>starter.filename(job.root,job.layer)));
+        win.fetch=url=>names.has(String(url).split('/').pop())?fetchOriginal.call(win,url):new Promise(resolve=>gates.push(()=>resolve(fetchOriginal.call(win,url))));
+        await starter.loadPlayable();
+        const covered=[33,45,57,60,64,76,88,96].every(midi=>[.2,.72,1].every(velocity=>{
+            const parts=starter.pick(440*Math.pow(2,(midi-69)/12),velocity);
+            return parts.length&&parts.every(part=>part.buffer)&&Math.abs(parts.reduce((sum,part)=>sum+part.weight,0)-1)<1e-6;
+        }));
+        report(starter.state==='loading'&&starter.buffers.size===8&&covered,'Pianos play across the keyboard after 8 of 66 recordings');
+        win.fetch=fetchOriginal;gates.forEach(open=>open());await starter.load();
+        report(starter.state==='ready'&&starter.buffers.size===66,'The full piano bank finishes behind the starter set');
     }finally{win.fetch=fetchOriginal;}
     await bank.load();report(bank.state==='ready'&&bank.buffers.size===1,'Retry loads a recording after a failed request');
 

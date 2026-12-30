@@ -17,13 +17,13 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="./" aria-label="Browsynth home"><svg viewBox="0 0 36 30" aria-hidden="true"><path d="M1 16h6L12 4l10 23 6-11h7"/></svg>browsynth<span class="version">02</span></a>
+    <a class="brand" href="./" aria-label="Browsynth home"><svg viewBox="0 0 36 30" aria-hidden="true"><path d="M1 16h6L12 4l10 23 6-11h7"/></svg>browsynth</a>
     <span class="brand-caption">YOUR BROWSER IS AN INSTRUMENT.</span>
     <div class="topbar-actions"><span class="audio-status" id="audioStatus"><i></i>Sound is off</span><button id="midiEnableButton" class="quiet-button" title="Connect a MIDI keyboard">⌘ <span>MIDI</span></button><button id="helpButton" class="icon-button" aria-label="Keyboard shortcuts">?</button></div>
   </header>
   <div class="workspace">
     <aside class="library" aria-label="Sound library">
-      <div class="library-title"><div><span class="eyebrow">EXPLORE</span><h2>Sound library<span id="presetCount">40</span></h2></div><button id="newPatch" class="icon-button" title="Start an initialized patch" aria-label="New patch">+</button></div>
+      <div class="library-title"><div><span class="eyebrow">EXPLORE</span><h2>Sound library<span id="presetCount">42</span></h2></div><button id="newPatch" class="icon-button" title="Start an initialized patch" aria-label="New patch">+</button></div>
       <label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="presetSearch" type="search" placeholder="Find your sound…" aria-label="Search presets"><kbd>Ctrl K</kbd></label>
       <div class="library-tabs" aria-label="Library collection"><button data-collection="all" class="selected" aria-pressed="true">All sounds</button><button data-collection="favorites" aria-pressed="false">Favorites</button><button data-collection="user" aria-pressed="false">Yours</button></div>
       <div class="category-list" aria-label="Filter by sound type"><button class="selected" data-category="All" aria-pressed="true">All</button><button data-category="Pluck" aria-pressed="false">Plucks</button><button data-category="Lead" aria-pressed="false">Leads</button><button data-category="Bass" aria-pressed="false">Bass</button><button data-category="Pad" aria-pressed="false">Pads</button><button data-category="Keys" aria-pressed="false">Keys</button></div>
@@ -40,7 +40,7 @@
       <div id="controls"><section id="panel-sound" class="panel-grid" role="tabpanel" aria-labelledby="tab-sound"></section><section id="panel-effects" class="panel-grid" role="tabpanel" aria-labelledby="tab-effects" hidden></section><section id="panel-rhythm" class="panel-grid rhythm-grid" role="tabpanel" aria-labelledby="tab-rhythm" hidden></section><section id="panel-settings" class="panel-grid settings-grid" role="tabpanel" aria-labelledby="tab-settings" hidden></section></div>
       <section class="performance" aria-label="Play the instrument"><div class="performance-bar"><div class="chord-section"><span class="eyebrow">CHORDS</span><button data-chord="A3,C4,E4" aria-label="Play A minor chord">Am<span>i</span></button><button data-chord="F3,A3,C4" aria-label="Play F major chord">F<span>VI</span></button><button data-chord="C3,E3,G3" aria-label="Play C major chord">C<span>III</span></button><button data-chord="G3,B3,D4" aria-label="Play G major chord">G<span>VII</span></button></div><div class="keyboard-options"><button id="octaveDown" class="icon-button" aria-label="Lower octave">−</button><span id="octaveDisplay">OCT 0</span><button id="octaveUp" class="icon-button" aria-label="Raise octave">+</button><button id="holdButton" aria-pressed="false">Hold</button><button id="panicButton" title="Release all notes and stop rhythm (Esc)">■ Stop all</button></div></div><div class="keyboard-wrap"><div class="pitch-strip"><label for="pitchBendWheel">PITCH</label><input type="range" id="pitchBendWheel" min="-1" max="1" step="0.01" value="0" aria-label="Pitch bend"><span>± 2</span></div><div id="piano" aria-label="Piano keyboard"></div></div><div class="keyboard-footer"><span><i class="live-dot"></i> <span id="playHint">Use Z–M & Q–U to play. Or just touch the keys.</span></span><label class="keyboard-layout" for="keyboardLayout">Keys <select id="keyboardLayout" aria-label="Keyboard layout"><option value="auto">Auto layout</option><option value="tr">Türkçe Q</option><option value="en">English (US)</option></select></label><span>ESC <span class="dim">stop all</span></span></div></section>
       <footer class="transport"><div class="recording-controls"><button id="recordButton" title="Record the synth output"><span class="record-dot"></span> Record</button><button id="stopButton" class="icon-button" disabled aria-label="Stop recording">■</button><button id="playButton" class="icon-button" disabled aria-label="Play recording">▶</button><span id="recordingTime" class="recording-time">00:00</span><span id="recordingStatus">Capture an idea</span></div><div class="export-controls"><button id="saveButton" disabled>Save session</button><button id="loadButton">Open session</button><button id="exportWavButton" disabled>Export WAV ↗</button></div><div id="masterSlot" class="master-slot"></div></footer>
-      <div class="bottom-note"><span>NO INSTALL. JUST A LITTLE CURIOSITY.</span><a href="https://github.com/yusufgurdogan/browsynth" target="_blank" rel="noopener noreferrer">Open source ↗</a></div>
+      <div class="bottom-note"><a href="https://github.com/yusufgurdogan/browsynth" target="_blank" rel="noopener noreferrer">Open source ↗</a></div>
     </main>
   </div>
   <div id="controlSource" hidden>
@@ -127,6 +127,20 @@
                     <div class="circular-control" data-unit="%">
                         <input type="range" id="unisonBlend" min="0" max="1" step="0.01" value="1">
                         <span class="knob-value">100%</span>
+                    </div>
+                </div>
+                <div class="control">
+                    <label for="unisonPower">Power</label>
+                    <div class="circular-control" data-unit="%">
+                        <input type="range" id="unisonPower" min="0" max="1" step="0.01" value="0">
+                        <span class="knob-value">0%</span>
+                    </div>
+                </div>
+                <div class="control">
+                    <label for="subLevel">Sub</label>
+                    <div class="circular-control" data-unit="%">
+                        <input type="range" id="subLevel" min="0" max="1" step="0.01" value="0">
+                        <span class="knob-value">0%</span>
                     </div>
                 </div>
             </div>
@@ -400,6 +414,7 @@
             </div>
             <div class="control-group">
                 <h2>Master</h2>
+                <input type="hidden" id="patchLevel" value="0">
                 <div class="control">
                     <label for="masterVolume">Volume</label>
                     <div class="circular-control" data-unit="%">

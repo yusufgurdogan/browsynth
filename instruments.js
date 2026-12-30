@@ -7,28 +7,54 @@ const PianoSamples = {
         return ['C','Cs','D','Ds','E','F','Fs','G','Gs','A','As','B'][midi%12]+(Math.floor(midi/12)-1)+'-v'+layer+'.mp3';
     },
     notify() { document.dispatchEvent(new CustomEvent('pianosamples',{detail:{state:this.state,loaded:this.loaded,total:this.total}})); },
+    // One medium-strength recording every nine semitones. These eight files cover
+    // the whole keyboard, so notes can sound while the detailed bank arrives.
+    get core() { return this.roots.filter((_,i)=>i%3===0).map(root=>({root,layer:8,key:root+':8'})); },
+    get playable() { return this.state==='ready'||this.core.every(job=>this.buffers.has(job.key)); },
+    pending: new Map(), waiting: [],
+    settle() {
+        if(!this.playable)return;
+        const waiting=this.waiting;this.waiting=[];waiting.forEach(entry=>entry.resolve());
+    },
+    fetchOne(job,context) {
+        if(this.buffers.has(job.key))return Promise.resolve();
+        if(this.pending.has(job.key))return this.pending.get(job.key);
+        const work=(async()=>{
+            const response=await fetch('samples/piano/'+this.filename(job.root,job.layer));
+            if(!response.ok)throw Error('Piano sample unavailable: '+response.status);
+            const decoder=context||(this.decoder||=new OfflineAudioContext(2,1,44100));
+            const buffer=await decoder.decodeAudioData(await response.arrayBuffer());
+            if(buffer.duration<.1||buffer.numberOfChannels!==2)throw Error('Invalid piano recording');
+            this.buffers.set(job.key,buffer);this.loaded=this.buffers.size;this.settle();this.notify();
+        })().finally(()=>this.pending.delete(job.key));
+        this.pending.set(job.key,work);return work;
+    },
+    async fetchAll(jobs,context) {
+        const queue=[...jobs];
+        const worker=async()=>{while(queue.length)await this.fetchOne(queue.shift(),context);};
+        const results=await Promise.allSettled(Array.from({length:8},worker));
+        const failure=results.find(result=>result.status==='rejected');
+        if(failure)throw failure.reason;
+    },
+    // Quietly fetch just the core, before a piano has been chosen
+    preload() { return this.fetchAll(this.core).catch(()=>{}); },
+    // Resolves as soon as notes can sound; the rest keeps loading behind it
+    loadPlayable(context) {
+        const full=this.load(context);
+        if(this.playable){full.catch(()=>{});return Promise.resolve();}
+        return new Promise((resolve,reject)=>{this.waiting.push({resolve});full.then(resolve,reject);});
+    },
     load(context) {
         if(this.state==='ready')return Promise.resolve();
         if(this.promise)return this.promise;
         this.state='loading';this.notify();
-        const decoder=context||new OfflineAudioContext(2,1,44100);
-        const jobs=this.roots.flatMap(root=>this.layers.map(layer=>({root,layer,key:root+':'+layer}))).filter(job=>!this.buffers.has(job.key));
-        this.promise=(async()=>{
-            const worker=async()=>{
-                while(jobs.length){
-                    const job=jobs.shift();
-                    const response=await fetch('samples/piano/'+this.filename(job.root,job.layer));
-                    if(!response.ok)throw Error('Piano sample unavailable: '+response.status);
-                    const buffer=await decoder.decodeAudioData(await response.arrayBuffer());
-                    if(buffer.duration<.1||buffer.numberOfChannels!==2)throw Error('Invalid piano recording');
-                    this.buffers.set(job.key,buffer);this.loaded=this.buffers.size;this.notify();
-                }
-            };
-            const results=await Promise.allSettled(Array.from({length:4},worker));
-            const failure=results.find(result=>result.status==='rejected');
-            if(failure)throw failure.reason;
-            this.state='ready';this.notify();
-        })().catch(error=>{this.state='error';this.notify();throw error;}).finally(()=>{this.promise=null;});
+        const all=this.roots.flatMap(root=>this.layers.map(layer=>({root,layer,key:root+':'+layer})));
+        // Core first, then medium strikes, then the rest, middle of the keyboard outwards
+        const core=new Set(this.core.map(job=>job.key));
+        const rank=job=>(core.has(job.key)?0:job.layer===8?1000:2000)+Math.abs(job.root-60);
+        const jobs=all.sort((a,b)=>rank(a)-rank(b));
+        this.promise=this.fetchAll(jobs,context).then(()=>{this.state='ready';this.settle();this.notify();})
+            .catch(error=>{this.state='error';this.notify();throw error;}).finally(()=>{this.promise=null;});
         return this.promise;
     },
     layersFor(velocity) {
@@ -40,6 +66,19 @@ const PianoSamples = {
     nearest(frequency) {
         const midi=69+12*Math.log2(frequency/440);
         return this.roots.reduce((a,b)=>Math.abs(a-midi)<=Math.abs(b-midi)?a:b);
+    },
+    // Recordings to blend for a note, using the closest ones that have arrived
+    pick(frequency,velocity) {
+        const midi=69+12*Math.log2(frequency/440),best=this.nearest(frequency),chosen=new Map();
+        const nearest=this.roots.filter(root=>this.buffers.has(root+':8'))
+            .reduce((a,b)=>a===null||Math.abs(b-midi)<Math.abs(a-midi)?b:a,null);
+        for(const {layer,weight} of this.layersFor(velocity)){
+            if(weight<.001)continue;
+            const have=this.buffers.has(best+':'+layer),root=have?best:nearest,key=root+':'+(have?layer:8);
+            const entry=chosen.get(key)||{root,buffer:this.buffers.get(key),weight:0};
+            entry.weight+=weight;chosen.set(key,entry);
+        }
+        return [...chosen.values()];
     }
 };
 
@@ -49,7 +88,7 @@ const InstrumentVoice = {
     create(note,velocity=1) {
         const ctx=Synth.audioContext,now=Voice.now(),c=SynthState.controls;
         const type=c.instrumentType.value,piano=this.isPiano(type);
-        if(piano&&PianoSamples.state!=='ready')return null;
+        if(piano&&!PianoSamples.playable)return null;
         velocity=Math.max(.01,Math.min(1,velocity));
         let frequency=TuningSystem.noteToFreq(note),released=false,disposed=false,started=false,env=null;
         const nodes=[],sources=[],pitched=[],oscillators=[];
@@ -88,6 +127,13 @@ const InstrumentVoice = {
             mod.connect(amount);amount.connect(carrier.frequency);sources.push(mod);nodes.push(amount);
             pitched.push({param:mod.frequency,ratio});
         };
+        // Short filtered knock: the mallet or thumb touching the instrument
+        const addStrike=(hz,level,tail)=>{
+            const source=ctx.createBufferSource(),band=ctx.createBiquadFilter(),amp=ctx.createGain();
+            source.buffer=Util.createNoiseBuffer();source.loop=true;band.type='bandpass';band.frequency.value=hz;band.Q.value=1.2;
+            amp.gain.setValueAtTime(level,now);amp.gain.exponentialRampToValueAtTime(.00001,now+tail);
+            source.connect(band);band.connect(amp);amp.connect(tone);sources.push(source);nodes.push(band,amp);
+        };
         const addTremolo=(rate,depth)=>{
             const lfo=ctx.createOscillator(),amount=ctx.createGain();
             lfo.frequency.value=rate;amount.gain.value=depth;tremolo.gain.value=1-depth;
@@ -95,11 +141,10 @@ const InstrumentVoice = {
         };
         let naturalEnd=0;
         if(piano){
-            const root=PianoSamples.nearest(frequency),rootHz=440*Math.pow(2,(root-69)/12);
-            for(const {layer,weight} of PianoSamples.layersFor(velocity)){
-                if(weight<.001)continue;
+            for(const {root,buffer,weight} of PianoSamples.pick(frequency,velocity)){
+                const rootHz=440*Math.pow(2,(root-69)/12);
                 const source=ctx.createBufferSource(),amp=ctx.createGain();
-                source.buffer=PianoSamples.buffers.get(root+':'+layer);source.playbackRate.value=frequency/rootHz;amp.gain.value=weight;
+                source.buffer=buffer;source.playbackRate.value=frequency/rootHz;amp.gain.value=weight;
                 source.connect(amp);amp.connect(tone);sources.push(source);nodes.push(amp);
                 pitched.push({param:source.playbackRate,ratio:1/rootHz});
             }
@@ -116,11 +161,12 @@ const InstrumentVoice = {
             addOsc(1.002,.1,2.8*decay);naturalEnd=6*decay;
         }else if(['marimba','kalimba','vibes'].includes(type)){
             const modal=type==='marimba'?[[1,.85,2],[3.99,.25,.22],[9.96,.07,.09],[16.9,.025,.05]]:
-                type==='kalimba'?[[1,.75,2.8],[2.76,.2,.35],[5.4,.1,.15],[8.93,.04,.07]]:
-                [[1,.7,4.5],[3.99,.2,1.3],[10,.07,.4],[17.1,.025,.16]];
+                type==='kalimba'?[[1,.62,2.8],[1.003,.2,2.2],[2,.06,.9],[2.76,.1,.3],[5.8,.13*(.5+velocity),.28],[8.93,.05,.1]]:
+                [[1,.5,5],[1.0025,.26,4.2],[3.99,.16+velocity*.16,1.8],[4.01,.08,1.4],[10,.05+velocity*.08,.5],[17.1,.03,.16]];
             const length=Math.max(.6,Math.min(1.6,Math.sqrt(330/frequency)))*decay;
             modal.forEach(([ratio,level,tail])=>addOsc(ratio,level,tail*length));
-            if(type==='vibes')addTremolo(5.2,.09);
+            if(type==='vibes'){addTremolo(4.3,.17);addStrike(1900,.22*velocity,.03);}
+            if(type==='kalimba')addStrike(520,.5*velocity,.045);
             naturalEnd=6*length;
         }else if(type==='organ'){
             [[.5,.2],[1,.6],[2,.28],[3,.16],[4,.09],[6,.04],[8,.02]].forEach(([ratio,level])=>addOsc(ratio,level));
@@ -128,18 +174,33 @@ const InstrumentVoice = {
         }else if(type==='strings'){
             [-11,-3,4,12].forEach(cents=>addOsc(1,.18,0,'sawtooth',cents));
         }else if(type==='choir'){
-            const harmonics=[];
-            for(let i=1;i<=20&&frequency*i<6000;i++){
-                const f=frequency*i;
-                const formants=.12+2.4*Math.exp(-(((f-750)/200)**2))+2*Math.exp(-(((f-1150)/240)**2))+1.3*Math.exp(-(((f-2800)/500)**2));
-                harmonics.push([i,formants/i]);
-            }
-            const total=harmonics.reduce((sum,[,amp])=>sum+amp,0);
-            harmonics.forEach(([ratio,amp])=>addOsc(ratio,amp/total*1.3));
+            // Six detuned singers through the resonances of an open "ah", plus breath
+            const body=ctx.createBiquadFilter(),mix=ctx.createGain();
+            body.type='lowpass';body.frequency.value=Math.max(500,frequency*1.4);body.Q.value=0;
+            const bodyLevel=ctx.createGain();bodyLevel.gain.value=.5;
+            mix.connect(body);body.connect(bodyLevel);bodyLevel.connect(tone);nodes.push(mix,body,bodyLevel);
+            const sing=(input,scale)=>[[760,5,1.5],[1180,7,1.1],[2750,9,.75],[3500,10,.45]].forEach(([hz,q,level])=>{
+                const band=ctx.createBiquadFilter(),amp=ctx.createGain();
+                band.type='bandpass';band.frequency.value=hz;band.Q.value=q;amp.gain.value=level*scale;
+                input.connect(band);band.connect(amp);amp.connect(tone);nodes.push(band,amp);
+            });
+            sing(mix,1);
+            [[-15,-.9,4.7],[-8,.5,5.3],[-3,-.3,5.8],[4,.3,4.9],[9,-.5,5.6],[16,.9,5.1]].forEach(([cents,side,rate])=>{
+                const osc=ctx.createOscillator(),amp=ctx.createGain(),pan=ctx.createStereoPanner();
+                osc.type='sawtooth';osc.frequency.value=frequency;osc.detune.value=cents;amp.gain.value=.62;pan.pan.value=side;
+                osc.connect(amp);amp.connect(pan);pan.connect(mix);sources.push(osc);nodes.push(amp,pan);
+                pitched.push({param:osc.frequency,ratio:1});
+                const lfo=ctx.createOscillator(),depth=ctx.createGain();
+                lfo.frequency.value=rate;depth.gain.setValueAtTime(0,now);depth.gain.linearRampToValueAtTime(9,now+.9);
+                lfo.connect(depth);depth.connect(osc.detune);sources.push(lfo);nodes.push(depth);
+            });
+            const breath=ctx.createBufferSource(),air=ctx.createGain();
+            breath.buffer=Util.createNoiseBuffer();breath.loop=true;air.gain.value=.1;
+            breath.connect(air);sing(air,1);sources.push(breath);nodes.push(air);
         }
-        if(type==='strings'||type==='choir'){
+        if(type==='strings'){
             const lfo=ctx.createOscillator(),depth=ctx.createGain();lfo.frequency.value=5.1;depth.gain.setValueAtTime(0,now);
-            depth.gain.linearRampToValueAtTime(type==='choir'?7:4,now+.8);
+            depth.gain.linearRampToValueAtTime(4,now+.8);
             lfo.connect(depth);oscillators.forEach(osc=>depth.connect(osc.detune));sources.push(lfo);nodes.push(depth);
         }
         let remaining=sources.length;
@@ -152,7 +213,7 @@ const InstrumentVoice = {
                 document.querySelector(`.key[data-note="${note}"]`)?.classList.remove('active');
             }
         };
-        const voice={gainNode,filter,oscillators,sources,pitchBend,updateVoice,updatePitchBend,dispose,
+        const voice={get env(){return env;},gainNode,filter,oscillators,sources,pitchBend,updateVoice,updatePitchBend,dispose,
             retune(next){frequency=next;updatePitchBend(pitchBend.bend);},
             start(){
                 started=true;

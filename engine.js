@@ -191,6 +191,7 @@ const TuningSystem = {
             if (voice.fmOsc) {
                 voice.fmOsc.frequency.setValueAtTime(frequency * 2, now);
             }
+            if (voice.subOsc) voice.subOsc.frequency.setValueAtTime(frequency / 2, now);
         });
     },
 
@@ -1189,11 +1190,11 @@ const PresetManager = {
         const controlIds = [
             'instrumentType', 'instrumentTone',
             'synthMode', 'waveform', 'unison', 'detune', 'fmAmount', 'wavetablePosition', 'arpClock', 'arpPattern', 'arpSpeed',
-            'stereoSpread', 'unisonBlend', 'glideTime',
+            'stereoSpread', 'unisonBlend', 'unisonPower', 'subLevel', 'glideTime',
             'filterType', 'filterCutoff', 'filterResonance', 'filterEnvAmount',
             'attack', 'decay', 'sustain', 'release',
             'lfoRate', 'lfoAmount', 'noiseAmount',
-            'masterVolume', 'masterReverb', 'masterDelay',
+            'masterVolume', 'patchLevel', 'masterReverb', 'masterDelay',
             'globalBpm', 'delayDivision', 'delayFeedback',
             'chorusAmount', 'driveAmount',
             'gateRate', 'gateDepth', 'gateSmooth',
@@ -1468,6 +1469,12 @@ const Voice = {
         return held;
     },
 
+    // Detuned voices drift out of phase and partly cancel, so a plain average
+    // gets weaker as voices are added. Power restores the lost level.
+    unisonLevel(count) {
+        return Math.pow(count, 0.5 * Number(SynthState.controls.unisonPower.value) - 1);
+    },
+
     create(note, velocity = 1) {
         if (!Synth.audioContext) return null;
 
@@ -1511,7 +1518,7 @@ const Voice = {
             osc.detune.setValueAtTime(offset * detune, now);
 
             const oscGain = Synth.audioContext.createGain();
-            oscGain.gain.setValueAtTime((1 - (1 - blend) * Math.min(1, Math.abs(offset) * 2)) / unisonCount, now);
+            oscGain.gain.setValueAtTime((1 - (1 - blend) * Math.min(1, Math.abs(offset) * 2)) * this.unisonLevel(unisonCount), now);
             const oscPan = Synth.audioContext.createStereoPanner();
             oscPan.pan.setValueAtTime(Math.max(-1, Math.min(1, offset * 2 * spread)), now);
             osc.connect(oscGain);
@@ -1550,6 +1557,19 @@ const Voice = {
         fmOsc.connect(fmGain);
         oscillators.forEach(osc => fmGain.connect(osc.frequency));
 
+        // Clean sine an octave down, after the filter, so the weight stays put
+        const subOsc = Synth.audioContext.createOscillator();
+        const subGain = Synth.audioContext.createGain();
+        if (glideFrom) {
+            subOsc.frequency.setValueAtTime(glideFrom / 2, now);
+            subOsc.frequency.exponentialRampToValueAtTime(frequency / 2, now + glideTime);
+        } else {
+            subOsc.frequency.setValueAtTime(frequency / 2, now);
+        }
+        subGain.gain.setValueAtTime(Number(SynthState.controls.subLevel.value), now);
+        subOsc.connect(subGain);
+        subGain.connect(gainNode);
+
         const noiseOsc = Synth.audioContext.createBufferSource();
         noiseOsc.buffer = Util.createNoiseBuffer();
         noiseOsc.loop = true;
@@ -1580,6 +1600,7 @@ const Voice = {
             const now = changeTime();
             pitchBend.bend = bend; // remembered so updateVoice() preserves the bend
             const bendRange = pitchBend.range * 100; // Convert semitones to cents
+            subOsc.detune.setTargetAtTime(bend * bendRange, now, 0.01);
             oscillators.forEach((osc, i) => {
                 const count = oscillators.length;
                 const currentDetune = Number(SynthState.controls.detune.value);
@@ -1598,6 +1619,7 @@ const Voice = {
         // Start oscillators
         oscillators.forEach(osc => osc.start(now));
         fmOsc.start(now);
+        subOsc.start(now);
         noiseOsc.start(now);
         lfo.start(now);
 
@@ -1657,7 +1679,7 @@ const Voice = {
                 osc.detune.setValueAtTime(Math.max(-4800, Math.min(4800, isFinite(totalDetune) ? totalDetune : 0)), now);
 
                 const chain = unisonChains[i];
-                chain.gain.gain.setValueAtTime((1 - (1 - newBlend) * Math.min(1, Math.abs(offset) * 2)) / newUnisonCount, now);
+                chain.gain.gain.setValueAtTime((1 - (1 - newBlend) * Math.min(1, Math.abs(offset) * 2)) * Voice.unisonLevel(newUnisonCount), now);
                 chain.pan.pan.setValueAtTime(Math.max(-1, Math.min(1, offset * 2 * newSpread)), now);
 
                 // Reconnect if filter state has changed
@@ -1668,6 +1690,8 @@ const Voice = {
                     chain.pan.connect(gainNode);
                 }
             });
+
+            subGain.gain.setValueAtTime(Number(SynthState.controls.subLevel.value), now);
 
             // Update FM
             if (SynthState.fmEnabled) {
@@ -1703,7 +1727,7 @@ const Voice = {
         SynthState.lastFrequency = frequency;
 
         return {
-            oscillators, unisonChains, gainNode, filter, fmOsc, fmGain, noiseOsc, noiseGain, lfo, lfoGain, updateVoice, updatePitchBend, pitchBend, frequency
+            oscillators, unisonChains, gainNode, filter, fmOsc, fmGain, subOsc, subGain, noiseOsc, noiseGain, lfo, lfoGain, updateVoice, updatePitchBend, pitchBend, frequency
         };
     },
 
@@ -1717,8 +1741,8 @@ const Voice = {
             Arpeggiator.addNote(note);
             return;
         }
-        if (Sustain.pending.has(note)) this.release(note, true);
-        if (SynthState.activeVoices[note]) return;
+        // Every press is heard: a note that is already sounding starts again.
+        if (Sustain.pending.has(note) || SynthState.activeVoices[note]) this.release(note, true);
 
         if (Object.keys(SynthState.activeVoices).length >= SynthConfig.maxPolyphony) {
             this.release(Object.keys(SynthState.activeVoices)[0], true);
@@ -1836,6 +1860,15 @@ const Voice = {
             document.querySelector(`.key[data-note="${note}"]`)?.classList.remove('active');
             return;
         }
+        // A quick tap can end within one tick of the audio clock, before the note
+        // has any volume. Let played notes speak before they fade.
+        if (voice?.env && !isArpeggiator) {
+            const spoken = voice.env.start + Math.min(voice.env.attack, 0.15) + 0.02;
+            if (spoken > this.now()) {
+                this.atTime(spoken, () => this.release(note, true));
+                return;
+            }
+        }
         Sustain.pending.delete(note);
         Synth.recordNoteEvent(note, false);
         if (!voice) return;
@@ -1869,6 +1902,11 @@ const Voice = {
                     voice.fmOsc.disconnect();
                 }
                 if (voice.fmGain) voice.fmGain.disconnect();
+                if (voice.subOsc) {
+                    voice.subOsc.stop();
+                    voice.subOsc.disconnect();
+                }
+                if (voice.subGain) voice.subGain.disconnect();
                 if (voice.noiseOsc) {
                     voice.noiseOsc.stop();
                     voice.noiseOsc.disconnect();
@@ -3264,6 +3302,7 @@ const Synth = {
             whiteKeysOnlyToggle: document.getElementById('whiteKeysOnlyToggle'),
             globalBpm: document.getElementById('globalBpm'),
             masterVolume: document.getElementById('masterVolume'),
+            patchLevel: document.getElementById('patchLevel'),
             masterReverb: document.getElementById('masterReverb'),
             masterDelay: document.getElementById('masterDelay'),
             delayDivision: document.getElementById('delayDivision'),
@@ -3272,6 +3311,8 @@ const Synth = {
             driveAmount: document.getElementById('driveAmount'),
             stereoSpread: document.getElementById('stereoSpread'),
             unisonBlend: document.getElementById('unisonBlend'),
+            unisonPower: document.getElementById('unisonPower'),
+            subLevel: document.getElementById('subLevel'),
             glideTime: document.getElementById('glideTime'),
             gateToggle: document.getElementById('gateToggle'),
             gateRate: document.getElementById('gateRate'),
@@ -3380,6 +3421,7 @@ const Synth = {
         // Setup initial control states
         Tempo.set(SynthState.controls.globalBpm.value);
         this.updateMasterVolume();
+        this.updatePatchLevel();
         this.updateMasterReverb();
         this.updateMasterDelay();
         this.updateMasterEQ();
@@ -3490,7 +3532,9 @@ const Synth = {
         this.delayBus.connect(this.delayWet);
         this.delayWet.connect(this.pingPong.input);
         this.pingPong.output.connect(this.sidechainGain);
-        this.sidechainGain.connect(this.masterGainNode);
+        this.patchLevelGain = this.audioContext.createGain();
+        this.sidechainGain.connect(this.patchLevelGain);
+        this.patchLevelGain.connect(this.masterGainNode);
         this.kickBus.connect(this.masterGainNode);
         this.outputLimiter = this.audioContext.createDynamicsCompressor();
         this.outputLimiter.threshold.value = -3;
@@ -3808,6 +3852,8 @@ const Synth = {
             this.updatePitchBendRange(parseInt(SynthState.controls.pitchBendRange.value));
         } else if (changedParam === 'masterVolume') {
             this.updateMasterVolume();
+        } else if (changedParam === 'patchLevel') {
+            this.updatePatchLevel();
         } else if (changedParam === 'unison' || changedParam === 'detune' || changedParam === 'waveform') {
             Object.values(SynthState.activeVoices).forEach(voice => voice.updateVoice?.());
         } else if (changedParam === 'filterToggle') {
@@ -3823,7 +3869,7 @@ const Synth = {
         SynthState.filterSettings.Q = parseFloat(SynthState.controls.filterResonance.value);
         SynthState.fmEnabled = SynthState.controls.fmToggle.checked;
 
-        const voiceParams = ['waveform', 'unison', 'detune', 'stereoSpread', 'unisonBlend', 'instrumentTone',
+        const voiceParams = ['waveform', 'unison', 'detune', 'stereoSpread', 'unisonBlend', 'unisonPower', 'subLevel', 'instrumentTone',
             'fmToggle', 'fmAmount', 'filterToggle', 'filterType', 'filterCutoff', 'filterResonance',
             'noiseToggle', 'noiseAmount', 'lfoToggle', 'lfoRate', 'lfoAmount'];
         if (!changedParam || voiceParams.includes(changedParam)) {
@@ -3832,6 +3878,14 @@ const Synth = {
             });
         }
         UI.updateCircularControls();
+    },
+
+    // Loudness match between patches, in dB. Sits before the kick and the output
+    // volume, so changing sounds leaves both of those alone.
+    updatePatchLevel() {
+        if (!this.patchLevelGain) return;
+        const level = Math.max(-24, Math.min(24, Number(SynthState.controls.patchLevel.value) || 0));
+        this.patchLevelGain.gain.setTargetAtTime(Math.pow(10, level / 20), this.audioContext.currentTime, 0.01);
     },
 
     updateMasterVolume() {

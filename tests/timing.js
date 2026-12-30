@@ -94,6 +94,39 @@ async function checkTiming(frame, report) {
         for(let i=0;i<20&&answer==='pending';i++)await wait(25);
         report(answer===false,'Clicking outside a confirmation counts as cancel');
 
+        // Power restores level lost by stacking detuned voices; both new controls default to off.
+        const strength=async extra=>{
+            const ctx=new OfflineAudioContext(2,48000,48000);Synth.initAudioContext(ctx);SynthState.activeVoices={};SynthState.activeNotes.clear();
+            Studio.selectPatch({id:'check',name:'Check',category:'Lead',description:'',settings:{__version:2,unison:8,detune:40,masterReverb:0,masterDelay:0,...extra}},false);
+            Voice.play('A3',true,.5);const data=(await ctx.startRendering()).getChannelData(0);
+            return Math.sqrt(data.reduce((sum,value)=>sum+value*value,0)/data.length);
+        };
+        const plain=await strength({}),unset=await strength({unisonPower:0,subLevel:0}),power=await strength({unisonPower:1}),sub=await strength({subLevel:.6});
+        report(Math.abs(plain-unset)<1e-6&&power>plain*1.6&&sub>plain*1.2,'Power and Sub strengthen a sound, and saved patches without them are unchanged');
+
+        // Fast playing: no press may go missing.
+        const quick=async(name,tap)=>{
+            const ctx=new OfflineAudioContext(2,48000,48000);Synth.initAudioContext(ctx);SynthState.activeVoices={};SynthState.activeNotes.clear();
+            Studio.selectPatch(FACTORY_PATCHES.find(p=>p.name===name),false);
+            Voice.atTime(.1,()=>Voice.play('A4',false,.8));Voice.atTime(.1+tap,()=>Voice.release('A4'));
+            return (await ctx.startRendering()).getChannelData(0).reduce((peak,value)=>Math.max(peak,Math.abs(value)),0);
+        };
+        for(const name of ['Better Off Alone','Marimba','Colossus','Cloud Choir']){
+            const held=await quick(name,.5),tapped=await quick(name,0);
+            report(tapped>held*.2,`${name}: a tap shorter than one audio tick is heard (${(20*Math.log10(tapped/held)).toFixed(1)} dB)`);
+        }
+        {
+            Synth.initAudioContext(new OfflineAudioContext(2,48000,48000));SynthState.activeVoices={};SynthState.activeNotes.clear();Studio.sources.clear();Studio.noteOwners.clear();
+            const create=Voice.create;let heard=0;Voice.create=function(...args){heard++;return create.apply(this,args);};
+            try{
+                Studio.down('key:KeyQ',['C4']);Studio.down('key:Comma',['C4']);Studio.up('key:KeyQ');
+                report(heard===2&&!!SynthState.activeVoices.C4,'Two keys that share a note both sound, and the second keeps it held');
+                Studio.up('key:Comma');report(!SynthState.activeVoices.C4,'A shared note stops when its last key is released');
+                heard=0;Studio.down('key:KeyW',['D4']);Studio.down('key:KeyW',['D4']);Studio.up('key:KeyW');
+                report(heard===2&&!SynthState.activeVoices.D4,'A missed key-up does not swallow the next press');
+            }finally{Voice.create=create;}
+        }
+
         // Release at several points with and without cancelAndHoldAtTime.
         const env=()=>({start:.1,attack:.2,peak:.5,sustain:.2,tau:.05});
         let worst=0;

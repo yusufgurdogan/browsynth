@@ -24,12 +24,13 @@ Open **http://localhost:4173**. Click **Enable audio**, or press **Hear it** to 
 
 ## What's inside
 
-- A searchable, categorized library with favorites and **40 factory sounds**. The **New** collection gathers the latest 12 instruments.
-- **Felt Piano, Studio Grand, Dream Piano**: stereo piano recordings at three playing strengths, blended by velocity. The compact 6 MB bank loads locally when a recorded piano is selected. A progress message and retry button handle loading; switching patches cancels a pending preview.
+- A searchable, categorized library with favorites and **42 factory sounds**.
+- **Felt Piano, Studio Grand, Dream Piano**: stereo piano recordings at three playing strengths, blended by velocity. A starter set of eight recordings (about 0.7 MB) loads first, so pianos are playable quickly; the rest of the 6 MB bank follows in the background once a piano is selected. A progress message and retry button handle loading; switching patches cancels a pending preview.
 - **Suitcase EP, Amber Reed, Crystal EP**: electric piano models with changing strike harmonics. **Marimba, Thumb Piano, Moon Vibes** use decaying, inharmonic partials. **Sunday Organ, Chamber Strings, Cloud Choir** add drawbar, bowed, and vowel-like synthesized tones.
+- Factory sounds are matched in loudness, so browsing does not make the volume jump.
 - Your BPM stays fixed when browsing, resetting, or importing patches. Opening a recorded session restores its saved tempo.
 - Separate **Sound**, **Effects**, **Rhythm**, and **Settings** sections.
-- 16-note polyphony, stereo unison, glide, FM, noise, a filter envelope, and wavetable editing.
+- 16-note polyphony, stereo unison with adjustable power, a sub oscillator, glide, FM, noise, a filter envelope, and wavetable editing.
 - Stereo reverb, tempo-synced ping-pong delay, chorus, drive, EQ, and output compression.
 - A tempo-synced arpeggiator, 16-step gate, sidechain pump, kick, and the Cthulhu step sequencer. The gate starts with a smooth eighth-note pulse; choose Offbeat, Trance skip, Sixteenths, Half-time, or edit your own steps. Try a held Soft Focus chord.
 - Adjustable A4 reference pitch, offline 12/13/17/24 equal divisions, and custom `.tun` imports.
