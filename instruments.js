@@ -47,11 +47,11 @@ const InstrumentVoice = {
     active: new Set(),
     isPiano(type) { return ['grand','felt','dream'].includes(type); },
     create(note,velocity=1) {
-        const ctx=Synth.audioContext,now=ctx.currentTime,c=SynthState.controls;
+        const ctx=Synth.audioContext,now=Voice.now(),c=SynthState.controls;
         const type=c.instrumentType.value,piano=this.isPiano(type);
         if(piano&&PianoSamples.state!=='ready')return null;
         velocity=Math.max(.01,Math.min(1,velocity));
-        let frequency=TuningSystem.noteToFreq(note),released=false,disposed=false,started=false;
+        let frequency=TuningSystem.noteToFreq(note),released=false,disposed=false,started=false,env=null;
         const nodes=[],sources=[],pitched=[],oscillators=[];
         const gainNode=ctx.createGain(),filter=ctx.createBiquadFilter(),tone=ctx.createBiquadFilter();
         const tremolo=ctx.createGain();tremolo.gain.value=1;
@@ -159,7 +159,9 @@ const InstrumentVoice = {
                 const attack=Math.max(.002,Number(c.attack.value));
                 const peak=(piano?1.25:type==='organ'?.38:.5)*Math.pow(velocity,piano?.65:1);
                 gainNode.gain.setValueAtTime(0,now);gainNode.gain.linearRampToValueAtTime(peak,now+attack);
-                gainNode.gain.setTargetAtTime(peak*Number(c.sustain.value),now+attack,Math.max(.01,decay/4));
+                const level=peak*Number(c.sustain.value),tau=Math.max(.01,decay/4);
+                gainNode.gain.setTargetAtTime(level,now+attack,tau);
+                env={start:now,attack,peak,sustain:level,tau};
                 if(c.filterToggle.checked){
                     const base=Number(c.filterCutoff.value),peakHz=Math.min(ctx.sampleRate*.45,base*(1+Number(c.filterEnvAmount.value)*10));
                     filter.frequency.setValueAtTime(base,now);filter.frequency.linearRampToValueAtTime(peakHz,now+attack);
@@ -172,8 +174,8 @@ const InstrumentVoice = {
             },
             release(seconds=.2,force=false){
                 if(disposed||released&&!force)return;released=true;
-                const t=ctx.currentTime,tail=Math.max(.025,seconds);
-                gainNode.gain.cancelAndHoldAtTime(t);gainNode.gain.setTargetAtTime(0,t,tail/5);
+                const t=Voice.now(),tail=Math.max(.025,seconds);
+                if(env)Envelope.release(gainNode.gain,env,t,tail/5);
                 sources.forEach(source=>{try{source.stop(t+tail+.02);}catch{}});
             }
         };

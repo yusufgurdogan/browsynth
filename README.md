@@ -54,7 +54,7 @@ The core interface and built-in tunings work offline. MIDI and recording support
 
 ## Checks
 
-With the local server running, open **http://localhost:4173/tests/audio.html** and press **Run audio checks**. This renders all factory patches without playing them through the speakers. Checks cover finite output, sample peaks, tuning, WAV export, patch migration, tempo preservation, gate transitions, international keyboard handling, all 66 piano recordings, soft/firm dynamics, sustain, repeated notes, voice cleanup, pitch bend, voice limits, loading failure/retry, and cancellation. Keyboard and MIDI events are simulated; physical hardware combinations can impose their own simultaneous-key limits.
+With the local server running, open **http://localhost:4173/tests/audio.html** and press **Run audio checks**. This renders all factory patches without playing them through the speakers. Checks cover finite output, sample peaks, tuning, WAV export, patch migration, tempo preservation, gate transitions, rhythm lock between the pump, gate, arpeggiator, and step sequencer, international keyboard handling, all 66 piano recordings, soft/firm dynamics, sustain, repeated notes, voice cleanup, pitch bend, voice limits, loading failure/retry, and cancellation. Keyboard and MIDI events are simulated; physical hardware combinations can impose their own simultaneous-key limits.
 
 Basic syntax checks:
 

@@ -23,6 +23,8 @@ const Tempo = {
         let v = parseInt(value, 10);
         if (isNaN(v)) return;
         v = Math.max(40, Math.min(300, v));
+        // Keep the current beat position when the tempo changes mid-play
+        if (Synth.audioContext && v !== this.bpm) Transport.rebase();
         this.bpm = v;
         // Keep both BPM inputs in sync (main panel + Cthulhu modal)
         const g = document.getElementById('globalBpm');
@@ -34,7 +36,6 @@ const Tempo = {
         }
         if (Synth.audioContext) {
             Synth.updateDelayTime();
-            Arpeggiator.updateSpeed();
         }
     },
     beatSec() {
@@ -42,6 +43,74 @@ const Tempo = {
     },
     barSec() {
         return 240 / this.bpm;
+    }
+};
+
+// One beat grid, measured on the audio clock. The pump, kick, gate,
+// arpeggiator, step sequencer and demo all place their events on it, so they
+// line up whatever order they are switched on in, and never drift apart.
+const Transport = {
+    anchorTime: 0,
+    anchorBeat: 0,
+    clients: new Set(),
+
+    now() { return Synth.audioContext.currentTime; },
+    beatAt(time) { return this.anchorBeat + (time - this.anchorTime) / Tempo.beatSec(); },
+    timeAt(beat) { return this.anchorTime + (beat - this.anchorBeat) * Tempo.beatSec(); },
+
+    // The first client starts the grid immediately; later ones join it.
+    join(client) {
+        if (!this.clients.size) {
+            this.anchorTime = this.now() + 0.015;
+            this.anchorBeat = 0;
+        }
+        this.clients.add(client);
+    },
+    leave(client) { this.clients.delete(client); },
+    rebase() {
+        const now = this.now();
+        this.anchorBeat = this.beatAt(now);
+        this.anchorTime = now;
+    },
+
+    // A cursor sits between two grid lines of the given step size (in beats).
+    // With a tolerance, a line that has only just passed is still played, so a
+    // key pressed a moment late answers at once instead of waiting a step.
+    cursor(step, tolerance = 0) {
+        const beat = this.beatAt(this.now());
+        const line = Math.floor(beat / step);
+        const late = (beat - line * step) * Tempo.beatSec();
+        const include = late < Math.min(tolerance, step * Tempo.beatSec() * 0.35);
+        return (line + (include ? -0.5 : 0.5)) * step;
+    },
+    next(cursor, step, swing = 0) {
+        const index = Math.floor(cursor / step + 1e-6) + 1;
+        return { index, beat: index * step, time: this.timeAt((index + (index % 2 ? swing : 0)) * step) };
+    }
+};
+
+// Voice volume envelopes. Knowing the level at any time lets a release start
+// smoothly in browsers without cancelAndHoldAtTime (such as Firefox).
+const Envelope = {
+    level(env, time) {
+        if (env.release && time >= env.release.time) {
+            return env.release.level * Math.exp(-(time - env.release.time) / env.release.tau);
+        }
+        if (time <= env.start) return 0;
+        if (time < env.start + env.attack) return env.peak * (time - env.start) / env.attack;
+        return env.sustain + (env.peak - env.sustain) * Math.exp(-(time - env.start - env.attack) / env.tau);
+    },
+    release(param, env, time, tau) {
+        const level = this.level(env, time);
+        if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(time);
+        else {
+            const attacking = !env.release && time > env.start && time < env.start + env.attack;
+            param.cancelScheduledValues(time);
+            if (attacking) param.linearRampToValueAtTime(level, time);
+            param.setValueAtTime(level, time);
+        }
+        param.setTargetAtTime(0, time, tau);
+        env.release = { time, level, tau };
     }
 };
 
@@ -128,7 +197,7 @@ const TuningSystem = {
     noteToFreq: function (note) { // Use function keyword to maintain correct 'this' binding
         if (!note) return 0;
 
-        const matches = note.match(/([A-G]#?)(\d+)/);
+        const matches = note.match(/^([A-G]#?)(-?\d+)$/);
         if (!matches) {
             console.error('Invalid note format:', note);
             return 0;
@@ -179,9 +248,10 @@ const SynthState = {
             strum: 0,                     // ms (negative = down-strum)
             steps: [],                    // populated in Cthulhu.init; each = { tones:[], octave, velocity, gate }
             heldNotes: [],                // sorted ascending — derived from pressedByUser (or latched)
-            currentStep: 0,
-            timeoutId: null,
-            activeNotes: new Set()        // currently-sounding arp notes (for cleanup)
+            timeoutId: null,              // gather delay, then the scheduler interval
+            cursor: 0,                    // position on the Transport grid, in beats
+            queue: [],                    // note on/off events waiting for their time
+            activeNotes: new Map()        // currently-sounding arp notes -> their voice
         }
     },
     filterEnabled: true,
@@ -416,7 +486,7 @@ const WavetableEditor = {
         // Draw horizontal lines (waveforms)
         for (let f = 0; f < numFrames; f++) {
             const frame = this.frames[f];
-            const z = (f / (numFrames - 1)) * 2 - 1;
+            const z = numFrames > 1 ? (f / (numFrames - 1)) * 2 - 1 : 0;
             const isCurrentFrame = f === this.currentFrame;
 
             for (let i = 0; i < samplesPerFrame - 1; i++) {
@@ -468,7 +538,7 @@ const WavetableEditor = {
         // Generate vertices
         for (let f = 0; f < numFrames; f++) {
             const frame = this.frames[f];
-            const z = (f / (numFrames - 1)) * 2 - 1;
+            const z = numFrames > 1 ? (f / (numFrames - 1)) * 2 - 1 : 0;
 
             for (let i = 0; i < samplesPerFrame; i++) {
                 const x = (i / (samplesPerFrame - 1)) * 2 - 1;
@@ -629,12 +699,14 @@ const WavetableEditor = {
 
         // Tools
         document.querySelectorAll('.tool-btn').forEach(btn => {
-            btn.addEventListener('click', (e) => {
+            btn.addEventListener('click', () => {
+                const tool = btn.id.replace('tool', '').toLowerCase();
+                // One-shot actions: the drawing tool stays selected
+                if (tool === 'smooth') { this.smoothFrame(); return; }
+                if (tool === 'normalize') { this.normalizeFrame(); return; }
                 document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
-                this.currentTool = btn.id.replace('tool', '').toLowerCase();
-                if (this.currentTool === 'smooth') this.smoothFrame();
-                if (this.currentTool === 'normalize') this.normalizeFrame();
+                this.currentTool = tool;
             });
         });
 
@@ -1244,7 +1316,7 @@ const MIDIHandler = {
     onStateChange(e) {
         console.log('MIDI state change:', e.port.name, e.port.state);
         if (e.port.state === 'disconnected') {
-            Sustain.set('midi', false); Voice.stopAllNotes(true); InstrumentVoice.panic();
+            this.allNotesOff();
         }
         this.connectInputs();
     },
@@ -1288,7 +1360,7 @@ const MIDIHandler = {
                 break;
             case 120:
             case 123:
-                Sustain.reset(); Voice.stopAllNotes(true); InstrumentVoice.panic();
+                this.allNotesOff();
                 break;
             case 1: // Mod wheel -> Filter cutoff
                 if (SynthState.controls.filterCutoff) {
@@ -1327,6 +1399,14 @@ const MIDIHandler = {
 
         // Update UI
         UI.updateCircularControls();
+    },
+
+    allNotesOff() {
+        Sustain.reset();
+        Cthulhu.panic();
+        SynthState.arpeggiator.notes = [];
+        Arpeggiator.stop();
+        InstrumentVoice.panic();
     },
 
     midiNoteToName(midiNote) {
@@ -1369,6 +1449,25 @@ const MIDIHandler = {
 
 // Synth voice creation and management
 const Voice = {
+    when: 0,
+
+    // Run play/release calls so that they take effect at an exact audio time
+    atTime(time, action) {
+        const previous = this.when;
+        this.when = time;
+        try { action(); } finally { this.when = previous; }
+    },
+    now() { return Math.max(Synth.audioContext.currentTime, this.when); },
+
+    // Notes held as plain voices, handed over when an arpeggiator takes control
+    takeHeldNotes() {
+        if (Studio.demoPlaying) Studio.stopDemo();
+        const held = [...SynthState.activeNotes].filter(note => !Sustain.pending.has(note));
+        Sustain.pending.clear();
+        this.stopAllNotes(true);
+        return held;
+    },
+
     create(note, velocity = 1) {
         if (!Synth.audioContext) return null;
 
@@ -1379,7 +1478,9 @@ const Voice = {
             return StringVoice.create(note);
         }
         const frequency = TuningSystem.noteToFreq(note); // Call directly on TuningSystem
-        const now = Synth.audioContext.currentTime;
+        const now = Voice.now();
+        // Changes made before a scheduled note begins must land at its start
+        const changeTime = () => Math.max(Voice.now(), now);
 
         const oscillators = [];
         const unisonChains = []; // per-oscillator gain (blend) + panner (spread)
@@ -1421,6 +1522,7 @@ const Voice = {
         }
 
         const gainNode = Synth.audioContext.createGain();
+        gainNode.gain.value = 0;
         gainNode.gain.setValueAtTime(0, now);
 
         const filter = Synth.audioContext.createBiquadFilter();
@@ -1475,7 +1577,7 @@ const Voice = {
         };
 
         const updatePitchBend = (bend) => {
-            const now = Synth.audioContext.currentTime;
+            const now = changeTime();
             pitchBend.bend = bend; // remembered so updateVoice() preserves the bend
             const bendRange = pitchBend.range * 100; // Convert semitones to cents
             oscillators.forEach((osc, i) => {
@@ -1500,7 +1602,7 @@ const Voice = {
         lfo.start(now);
 
         const updateVoice = () => {
-            const now = Synth.audioContext.currentTime;
+            const now = changeTime();
 
             // Update filter
             if (SynthState.filterEnabled) {
@@ -1635,7 +1737,7 @@ const Voice = {
 
         // Special handling for piano voices
         if (voice.attackOsc) {
-            const now = Synth.audioContext.currentTime;
+            const now = this.now();
             const attackTime = 0.01;  // Very quick attack
             const decayTime = 0.1;
             const sustainLevel = parseFloat(SynthState.controls.sustain.value) * 0.7 * velocity;
@@ -1671,7 +1773,7 @@ const Voice = {
         SynthState.activeNotes.add(note);
         Synth.recordNoteEvent(note, true);
 
-        const now = Synth.audioContext.currentTime;
+        const now = this.now();
         const attackTime = parseFloat(SynthState.controls.attack.value);
         const decayTime = parseFloat(SynthState.controls.decay.value);
         const sustainLevel = parseFloat(SynthState.controls.sustain.value);
@@ -1681,7 +1783,9 @@ const Voice = {
         const sustainedLevel = sustainLevel * peakLevel;
 
         voice.gainNode.gain.linearRampToValueAtTime(peakLevel, now + attackTime);
-        voice.gainNode.gain.setTargetAtTime(sustainedLevel, now + attackTime, Math.max(0.003, decayTime / 4));
+        const decayTau = Math.max(0.003, decayTime / 4);
+        voice.gainNode.gain.setTargetAtTime(sustainedLevel, now + attackTime, decayTau);
+        voice.env = { start: now, attack: attackTime, peak: peakLevel, sustain: sustainedLevel, tau: decayTau };
 
         // Filter envelope
         const filterEnvAmount = parseFloat(SynthState.controls.filterEnvAmount.value);
@@ -1742,9 +1846,8 @@ const Voice = {
         if (voice.release) {
             voice.release(releaseTime);
         } else {
-            const now = Synth.audioContext.currentTime;
-            voice.gainNode.gain.cancelAndHoldAtTime(now);
-            voice.gainNode.gain.setTargetAtTime(0, now, Math.max(0.003, releaseTime / 5));
+            const now = this.now();
+            Envelope.release(voice.gainNode.gain, voice.env, now, Math.max(0.003, releaseTime / 5));
 
             setTimeout(() => {
                 if (voice.oscillators) {
@@ -1776,7 +1879,7 @@ const Voice = {
                     voice.lfo.disconnect();
                 }
                 if (voice.lfoGain) voice.lfoGain.disconnect();
-            }, releaseTime * 1000);
+            }, (now - Synth.audioContext.currentTime + releaseTime) * 1000);
         }
 
         delete SynthState.activeVoices[note];
@@ -1812,7 +1915,7 @@ const StringVoice = {
         if (!Synth.audioContext) return null;
         const ctx = Synth.audioContext;
         const frequency = TuningSystem.noteToFreq(note);
-        const now = ctx.currentTime;
+        const now = Voice.now();
 
         // Create main oscillator bank for piano tone
         const oscs = [];
@@ -1862,10 +1965,13 @@ const StringVoice = {
 
         // Add release method to the voice
         const release = (releaseTime) => {
-            const now = ctx.currentTime;
-            mainGain.gain.cancelScheduledValues(now);
-            mainGain.gain.setValueAtTime(mainGain.gain.value, now);
-            mainGain.gain.exponentialRampToValueAtTime(0.001, now + releaseTime);
+            const now = Voice.now();
+            if (mainGain.gain.cancelAndHoldAtTime) mainGain.gain.cancelAndHoldAtTime(now);
+            else {
+                mainGain.gain.cancelScheduledValues(now);
+                mainGain.gain.setValueAtTime(mainGain.gain.value, now);
+            }
+            mainGain.gain.setTargetAtTime(0, now, Math.max(0.003, releaseTime / 5));
 
             // Cleanup after release
             setTimeout(() => {
@@ -1879,7 +1985,7 @@ const StringVoice = {
                 attackGain.disconnect();
                 filter.disconnect();
                 mainGain.disconnect();
-            }, releaseTime * 1000);
+            }, (now - ctx.currentTime + releaseTime) * 1000);
         };
 
         return {
@@ -1905,15 +2011,17 @@ const StringVoice = {
 const Arpeggiator = {
     step: 0,
     direction: 1,
+    cursor: 0,
 
     start() {
         if (SynthState.arpeggiator.notes.length === 0) return;
         this.stop();
-        this.step = 0;
+        this.step = -1;
         this.direction = 1;
-        this.playCurrentNote();
-        const speed = this.calculateSpeed();
-        SynthState.arpeggiator.intervalId = setInterval(() => this.playNextNote(), speed);
+        Transport.join('arp');
+        this.cursor = Transport.cursor(this.stepBeats(), 0.08);
+        SynthState.arpeggiator.intervalId = setInterval(() => this.schedule(), 20);
+        this.schedule();
     },
 
     stop() {
@@ -1921,19 +2029,29 @@ const Arpeggiator = {
             clearInterval(SynthState.arpeggiator.intervalId);
             SynthState.arpeggiator.intervalId = null;
         }
+        Transport.leave('arp');
         Voice.stopAllNotes(true);
     },
 
-    calculateSpeed() {
+    stepBeats() {
         const clockValue = parseInt(SynthState.controls.arpClock.value);
         const speedValue = Number(SynthState.controls.arpSpeed.value) || 1;
-        return (60000 / Tempo.bpm) * (4 / clockValue) / speedValue;
+        let step = 4 / clockValue / speedValue;
+        // Beyond this rate notes blur into a buzz; stay on the grid but thin out
+        while (step * Tempo.beatSec() < 0.012) step *= 2;
+        return step;
     },
 
-    updateSpeed() {
-        if (SynthState.arpeggiator.isOn && SynthState.arpeggiator.notes.length > 0) {
-            this.stop();
-            this.start();
+    // Queue the notes due in the next moment at their exact audio times
+    schedule() {
+        const now = Transport.now();
+        while (SynthState.arpeggiator.notes.length > 0) {
+            const step = this.stepBeats();
+            const next = Transport.next(this.cursor, step);
+            if (next.time >= now + 0.06) return;
+            if (next.time < now - 0.15) { this.cursor = Transport.cursor(step); continue; }
+            this.cursor = next.beat;
+            Voice.atTime(next.time, () => this.playNextNote());
         }
     },
 
@@ -1961,7 +2079,7 @@ const Arpeggiator = {
             this.stop();
             return;
         }
-        this.step = this.getNextStep();
+        this.step = this.step < 0 ? 0 : this.getNextStep();
         this.playCurrentNote();
     },
 
@@ -2379,57 +2497,69 @@ const Cthulhu = {
         el.classList.toggle('cthulhu-held-display-latched', arp.latch && SynthState.cthulhu.pressedByUser.size === 0 && arp.heldNotes.length > 0);
     },
 
-    // ── Arp scheduler (setTimeout chain so we can do swing) ──
+    // ── Arp scheduler: places steps on the Transport grid ──
     startArp() {
         const arp = SynthState.cthulhu.arp;
         if (arp.timeoutId) return; // already running
-        arp.currentStep = 0;
+        Transport.join('cthulhu');
+        arp.cursor = Transport.cursor(this.stepBeats(), 0.08);
         // 15ms "chord gather window" — when the user presses a chord, the keydown
-        // events arrive sequentially over ~5-15ms. Deferring the first tick lets
+        // events arrive sequentially over ~5-15ms. Deferring the first pass lets
         // all simultaneously-pressed keys land in heldNotes before step 1 plays.
-        this.tickArp(15);
+        arp.timeoutId = setTimeout(() => {
+            arp.timeoutId = setInterval(() => this.schedule(), 20);
+            this.schedule();
+        }, 15);
     },
 
     stopArp() {
         const arp = SynthState.cthulhu.arp;
         if (arp.timeoutId) {
             clearTimeout(arp.timeoutId);
+            clearInterval(arp.timeoutId);
             arp.timeoutId = null;
         }
-        arp.activeNotes.forEach(n => Voice.release(n, true));
+        Transport.leave('cthulhu');
+        arp.queue = [];
+        arp.activeNotes.forEach((voice, note) => Voice.release(note, true));
         arp.activeNotes.clear();
         this.clearStepHighlight();
     },
 
-    tickArp(delay) {
-        const arp = SynthState.cthulhu.arp;
-        arp.timeoutId = setTimeout(() => {
-            if (arp.heldNotes.length === 0) {
-                this.stopArp();
-                return;
-            }
-            this.playStep(arp.currentStep);
-            const stepMs = this.calculateStepMs();
-            const swing = arp.swing;
-            const isOdd = (arp.currentStep % 2 === 1);
-            const nextDelay = isOdd ? stepMs * (1 - swing) : stepMs * (1 + swing);
-            arp.currentStep = (arp.currentStep + 1) % arp.length;
-            this.tickArp(nextDelay);
-        }, delay);
+    stepBeats() {
+        return 4 / (CthulhuConfig.RATE_MAP[SynthState.cthulhu.arp.rate] || 16);
     },
 
-    calculateStepMs() {
+    schedule() {
         const arp = SynthState.cthulhu.arp;
-        const stepsPerBar = CthulhuConfig.RATE_MAP[arp.rate] || 16;
-        return (60000 / arp.bpm) * 4 / stepsPerBar;
+        if (arp.heldNotes.length === 0) {
+            this.stopArp();
+            return;
+        }
+        const now = Transport.now(), horizon = now + 0.06;
+        for (;;) {
+            const step = this.stepBeats();
+            const next = Transport.next(arp.cursor, step, arp.swing);
+            if (next.time >= horizon) break;
+            if (next.time < now - 0.15) { arp.cursor = Transport.cursor(step); continue; }
+            arp.cursor = next.beat;
+            const following = Transport.next(next.beat, step, arp.swing);
+            // The pattern position comes from the grid, so accents and rests
+            // keep their place against the kick and pump
+            this.queueStep(next.index % arp.length, Math.max(now, next.time), following.time);
+        }
+        this.flushQueue(horizon);
     },
 
-    playStep(idx) {
+    // Turn one step into timed events. Each note carries its own ending, so a
+    // late strummed note still closes and never cuts the note that follows it.
+    queueStep(idx, time, nextTime) {
         const arp = SynthState.cthulhu.arp;
-        this.highlightStep(idx);
+        const timer = arp.timeoutId;
+        setTimeout(() => { if (timer && arp.timeoutId === timer) this.highlightStep(idx); },
+            Math.max(0, (time - Transport.now()) * 1000));
         const step = arp.steps[idx];
         if (!step || step.tones.length === 0) return;
-        if (arp.heldNotes.length === 0) return;
 
         // Resolve tone indices into note names
         const notesToPlay = [];
@@ -2456,40 +2586,37 @@ const Cthulhu = {
         if (finalNotes.length === 0) return;
 
         // Release prior arp notes
-        arp.activeNotes.forEach(n => Voice.release(n, true));
-        arp.activeNotes.clear();
+        arp.queue.push({ time, order: 1, type: 'clear' });
 
-        // Strum
-        const strum = arp.strum;
-        const order = strum >= 0 ? finalNotes : [...finalNotes].reverse();
-        const strumStep = Math.abs(strum);
-        order.forEach((n, i) => {
-            const delay = strumStep * i;
-            if (delay === 0) {
-                Voice.play(n, true, step.velocity);
-                arp.activeNotes.add(n);
-            } else {
-                setTimeout(() => {
-                    // Only play if we haven't been stopped in the meantime
-                    if (arp.timeoutId === null && !arp.heldNotes.length) return;
-                    Voice.play(n, true, step.velocity);
-                    arp.activeNotes.add(n);
-                }, delay);
-            }
+        const slot = nextTime - time;
+        const gate = Math.max(0.02, Math.min(slot, this.stepBeats() * Tempo.beatSec() * step.gate));
+        const order = arp.strum >= 0 ? finalNotes : [...finalNotes].reverse();
+        order.forEach((note, i) => {
+            const start = time + Math.abs(arp.strum) * i / 1000;
+            const on = { time: start, order: 2, type: 'on', note, velocity: step.velocity, voice: null };
+            arp.queue.push(on, { time: start + gate, order: 0, type: 'off', on });
         });
+    },
 
-        // Gate-based release
-        const stepMs = this.calculateStepMs();
-        const gateMs = Math.max(20, stepMs * step.gate);
-        const playedSnapshot = [...finalNotes];
-        setTimeout(() => {
-            playedSnapshot.forEach(n => {
-                if (arp.activeNotes.has(n)) {
-                    Voice.release(n, true);
-                    arp.activeNotes.delete(n);
-                }
-            });
-        }, gateMs);
+    flushQueue(horizon) {
+        const arp = SynthState.cthulhu.arp;
+        const due = arp.queue.filter(event => event.time < horizon)
+            .sort((a, b) => a.time - b.time || a.order - b.order);
+        arp.queue = arp.queue.filter(event => event.time >= horizon);
+        due.forEach(event => Voice.atTime(event.time, () => {
+            if (event.type === 'clear') {
+                arp.activeNotes.forEach((voice, note) => Voice.release(note, true));
+                arp.activeNotes.clear();
+            } else if (event.type === 'on') {
+                if (arp.activeNotes.has(event.note)) Voice.release(event.note, true);
+                Voice.play(event.note, true, event.velocity);
+                event.voice = SynthState.activeVoices[event.note];
+                if (event.voice) arp.activeNotes.set(event.note, event.voice);
+            } else if (event.on.voice && arp.activeNotes.get(event.on.note) === event.on.voice) {
+                arp.activeNotes.delete(event.on.note);
+                if (SynthState.activeVoices[event.on.note] === event.on.voice) Voice.release(event.on.note, true);
+            }
+        }));
     },
 
     highlightStep(idx) {
@@ -2604,15 +2731,21 @@ const Cthulhu = {
 
         // Master enable
         document.getElementById('cthulhuEnable').addEventListener('change', (e) => {
-            SynthState.cthulhu.enabled = e.target.checked;
-            if (!SynthState.cthulhu.enabled) {
+            if (!e.target.checked) {
+                SynthState.cthulhu.enabled = false;
                 this.panic();
             } else {
+                // Notes already held move into the sequencer
+                const arpWasOn = SynthState.arpeggiator.isOn;
+                const arpNotes = [...SynthState.arpeggiator.notes];
+                const plainNotes = Voice.takeHeldNotes();
+                SynthState.cthulhu.enabled = true;
                 // Disable the legacy arp to avoid double-triggering
                 if (SynthState.controls.arpToggle && SynthState.controls.arpToggle.checked) {
                     SynthState.controls.arpToggle.checked = false;
                     SynthState.controls.arpToggle.dispatchEvent(new Event('change'));
                 }
+                (arpWasOn ? arpNotes : plainNotes).forEach(note => this.handleNoteOn(note));
             }
             this.refreshCthulhuButton();
         });
@@ -2688,9 +2821,8 @@ const TranceGate = {
     },
     pattern: [1,1,0,0, 1,1,0,0, 1,1,0,0, 1,1,0,0],
     cells: [],
-    step: 0,
+    cursor: 0,
     timer: null,
-    nextStepTime: 0,
     lastTarget: 1,
     generation: 0,
 
@@ -2745,10 +2877,10 @@ const TranceGate = {
 
     start() {
         if (!Synth.audioContext || !Synth.gateGain || this.timer) return;
-        this.step = 0;
         this.generation++;
         this.lastTarget = 1;
-        this.nextStepTime = Synth.audioContext.currentTime + 0.02;
+        Transport.join('gate');
+        this.cursor = Transport.cursor(this.stepBeats());
         this.timer = setInterval(() => this.schedule(), 25);
         this.schedule();
     },
@@ -2759,6 +2891,7 @@ const TranceGate = {
             clearInterval(this.timer);
             this.timer = null;
         }
+        Transport.leave('gate');
         if (Synth.audioContext && Synth.gateGain) {
             const now = Synth.audioContext.currentTime;
             Synth.gateGain.gain.cancelScheduledValues(now);
@@ -2767,33 +2900,31 @@ const TranceGate = {
         this.clearHighlight();
     },
 
-    stepSec() {
+    stepBeats() {
         const rate = SynthState.controls.gateRate ? SynthState.controls.gateRate.value : '1/16';
-        const stepsPerBar = { '1/8': 8, '1/16': 16, '1/32': 32 }[rate] || 16;
-        return Tempo.barSec() / stepsPerBar;
+        return 4 / ({ '1/8': 8, '1/16': 16, '1/32': 32 }[rate] || 16);
+    },
+    stepSec() {
+        return this.stepBeats() * Tempo.beatSec();
     },
 
     // Lookahead scheduler ("tale of two clocks"): timer wakes every 25ms
     // and schedules gain automation up to 120ms ahead on the audio clock.
     schedule() {
-        const ctx = Synth.audioContext;
-        // Skip missed steps after throttling instead of queuing old automation.
-        if (this.nextStepTime < ctx.currentTime) {
-            const missed = Math.ceil((ctx.currentTime - this.nextStepTime) / this.stepSec());
-            this.step = (this.step + missed) % this.pattern.length;
-            this.nextStepTime += missed * this.stepSec();
-        }
-        while (this.nextStepTime < ctx.currentTime + 0.12) {
-            const idx = this.step;
-            const t = this.nextStepTime;
-            this.scheduleStep(idx, t);
+        const now = Transport.now();
+        for (;;) {
+            const step = this.stepBeats();
+            const next = Transport.next(this.cursor, step);
+            if (next.time >= now + 0.12) return;
+            // Skip missed steps after throttling instead of queuing old automation.
+            if (next.time < now) { this.cursor = Transport.cursor(step); continue; }
+            this.cursor = next.beat;
+            const idx = next.index % this.pattern.length;
+            this.scheduleStep(idx, next.time);
 
-            const delayMs = Math.max(0, (t - ctx.currentTime) * 1000);
             const generation = this.generation;
-            setTimeout(() => { if (this.timer && generation === this.generation) this.highlight(idx); }, delayMs);
-
-            this.step = (this.step + 1) % this.pattern.length;
-            this.nextStepTime += this.stepSec();
+            setTimeout(() => { if (this.timer && generation === this.generation) this.highlight(idx); },
+                (next.time - now) * 1000);
         }
     },
 
@@ -2832,7 +2963,7 @@ const TranceGate = {
 // ─────────────────────────────────────────────────────────────
 const BeatClock = {
     timer: null,
-    nextBeatTime: 0,
+    cursor: 0,
 
     update() {
         const c = SynthState.controls;
@@ -2844,8 +2975,10 @@ const BeatClock = {
 
     start() {
         if (!Synth.audioContext || !Synth.sidechainGain || this.timer) return;
-        this.nextBeatTime = Synth.audioContext.currentTime + 0.05;
+        Transport.join('beat');
+        this.cursor = Transport.cursor(1);
         this.timer = setInterval(() => this.schedule(), 25);
+        this.schedule();
     },
 
     stop() {
@@ -2853,6 +2986,7 @@ const BeatClock = {
             clearInterval(this.timer);
             this.timer = null;
         }
+        Transport.leave('beat');
         if (Synth.audioContext && Synth.sidechainGain) {
             const now = Synth.audioContext.currentTime;
             Synth.sidechainGain.gain.cancelScheduledValues(now);
@@ -2861,10 +2995,14 @@ const BeatClock = {
     },
 
     schedule() {
-        const ctx = Synth.audioContext;
+        const now = Transport.now();
         const c = SynthState.controls;
-        while (this.nextBeatTime < ctx.currentTime + 0.12) {
-            const t = this.nextBeatTime;
+        for (;;) {
+            const next = Transport.next(this.cursor, 1);
+            if (next.time >= now + 0.12) return;
+            if (next.time < now) { this.cursor = Transport.cursor(1); continue; }
+            this.cursor = next.beat;
+            const t = next.time;
             const beat = Tempo.beatSec();
             if (c.sidechainToggle.checked) {
                 const amount = parseFloat(c.sidechainAmount.value);
@@ -2875,6 +3013,7 @@ const BeatClock = {
                 const hold = beat * 0.15;
                 const rise = Math.max(0.05, Math.min(parseFloat(c.sidechainRelease.value), beat - hold - 0.02));
                 const g = Synth.sidechainGain.gain;
+                g.cancelScheduledValues(t); // a faster tempo can overtake the last swoop
                 g.setValueAtTime(1, t);
                 g.linearRampToValueAtTime(dip, t + 0.008);
                 g.setValueAtTime(dip, t + hold);
@@ -2883,7 +3022,6 @@ const BeatClock = {
             if (c.kickToggle.checked) {
                 Synth.triggerKick(t);
             }
-            this.nextBeatTime += beat;
         }
     }
 };
@@ -2988,21 +3126,22 @@ const UI = {
 
         // Arpeggiator controls
         SynthState.controls.arpToggle.addEventListener('change', (e) => {
-            SynthState.arpeggiator.isOn = e.target.checked;
-            if (SynthState.arpeggiator.isOn) {
-                if (SynthState.arpeggiator.notes.length > 0) {
-                    Arpeggiator.start();
-                }
-            } else {
-                Arpeggiator.stop();
+            const wasOn = SynthState.arpeggiator.isOn;
+            if (e.target.checked && !wasOn) {
+                // Notes already held move into the arpeggiator. The step
+                // sequencer has priority, so its notes stay where they are.
+                const held = SynthState.cthulhu.enabled ? [] : Voice.takeHeldNotes();
+                SynthState.arpeggiator.isOn = true;
+                held.forEach(note => Arpeggiator.addNote(note));
+            } else if (!e.target.checked) {
+                SynthState.arpeggiator.isOn = false;
+                SynthState.arpeggiator.notes = [];
+                if (wasOn) Arpeggiator.stop();
             }
         });
 
-        SynthState.controls.arpSpeed.addEventListener('input', () => Arpeggiator.updateSpeed());
-        SynthState.controls.arpClock.addEventListener('change', () => Arpeggiator.updateSpeed());
         SynthState.controls.arpPattern.addEventListener('change', () => {
             SynthState.arpeggiator.pattern = SynthState.controls.arpPattern.value;
-            Arpeggiator.updateSpeed();
         });
 
         SynthState.controls.pitchBendWheel.addEventListener('mouseup', (e) => {
@@ -3650,7 +3789,9 @@ const Synth = {
         } else if (changedParam === 'masterDelay' || changedParam === 'delayDivision' || changedParam === 'delayFeedback') {
             this.updateMasterDelay();
         } else if (changedParam === 'globalBpm') {
-            Tempo.set(SynthState.controls.globalBpm.value);
+            // Half-typed numbers wait; leaving the field clamps the final value
+            const bpm = Number(SynthState.controls.globalBpm.value);
+            if (bpm >= 40 && bpm <= 300) Tempo.set(bpm);
         } else if (changedParam === 'chorusAmount') {
             this.updateChorus();
         } else if (changedParam === 'driveAmount') {

@@ -4,7 +4,7 @@ const escapeHTML = text => String(text).replace(/[&<>"']/g, char => ({'&':'&amp;
 const Studio = {
     ready: false, current: FACTORY_PATCHES[0], category: 'All', collection: 'all',
     favorites: new Set(), sources: new Map(), noteOwners: new Map(), hold: false,
-    demoTimers: [], demoPlaying: false, applying: false, scopeMode: 'wave',
+    demoTimer: null, demoPlaying: false, applying: false, scopeMode: 'wave',
     init() {
         this.arrangeControls();
         this.installKnobs();
@@ -55,7 +55,7 @@ const Studio = {
             if (e.target.matches('#controls input, #controls select') && !this.applying) $('dirtyBadge').hidden = false;
         });
         $('globalBpm').addEventListener('change', () => {
-            $('globalBpm').value = Math.max(40, Math.min(300, Number($('globalBpm').value) || 138));
+            $('globalBpm').value = Math.max(40, Math.min(300, Number($('globalBpm').value) || Tempo.bpm));
             Tempo.set($('globalBpm').value);
         });
         const taps = [];
@@ -89,7 +89,7 @@ const Studio = {
         $('importPatch').addEventListener('change', e => this.importPatch(e.target.files[0]));
         $('referencePitch').addEventListener('change', () => {
             $('referencePitch').value = Math.max(400,Math.min(480, Number($('referencePitch').value)||440));
-            if (this.ready) { this.stopAll(); TuningSystem.refreshActiveVoices(); }
+            if (this.ready) { this.stopAll(false); TuningSystem.refreshActiveVoices(); }
         });
         $('resetTuning').addEventListener('click', () => { TuningSystem.divisions=12; $('tuningPreset').value=''; $('referencePitch').value=440; });
     },
@@ -259,7 +259,7 @@ const Studio = {
         document.querySelectorAll('[data-collection]').forEach(b=>b.addEventListener('click',()=>{this.collection=b.dataset.collection;this.category='All';this.updateFilters();}));
         document.querySelectorAll('[data-category]').forEach(b=>b.addEventListener('click',()=>{this.category=b.dataset.category;this.updateFilters();}));
         $('favoritePatch').addEventListener('click',()=>this.toggleFavorite(this.current.id));
-        const next=delta=>{let patches=this.filteredPatches();if(!patches.length)patches=this.patches();let index=patches.findIndex(p=>p.id===this.current.id);this.selectPatch(patches[(index+delta+patches.length)%patches.length]);};
+        const next=delta=>{let patches=this.filteredPatches();if(!patches.length)patches=this.patches();let index=patches.findIndex(p=>p.id===this.current.id);if(index<0&&delta<0)index=0;this.selectPatch(patches[(index+delta+patches.length)%patches.length]);};
         $('previousPatch').addEventListener('click',()=>next(-1));$('nextPatch').addEventListener('click',()=>next(1));
         $('resetPatch').addEventListener('click',()=>{this.selectPatch(this.current);this.toast('Original patch settings restored.');});
         $('newPatch').addEventListener('click',()=>this.selectPatch({id:'init',name:'Blank Canvas',category:'Init',description:'One oscillator. Endless possibilities. Build a sound from the very beginning.',settings:{...PATCH_DEFAULTS,waveform:'sine',masterReverb:0,masterDelay:0}}));
@@ -344,7 +344,7 @@ const Studio = {
         });
         $('holdButton').addEventListener('click',()=>{this.hold=!this.hold;$('holdButton').setAttribute('aria-pressed',this.hold);if(!this.hold){for(const source of [...this.sources.keys()])this.up(source,true);document.querySelectorAll('[data-chord]').forEach(b=>b.classList.remove('active'));}});
         $('panicButton').addEventListener('click',()=>this.stopAll());
-        const octave=delta=>{this.stopAll();const value=Math.max(-1,Math.min(1,Number($('octaveShift').value)+delta));$('octaveShift').value=value;$('octaveShift').dispatchEvent(new Event('change',{bubbles:true}));SynthState.octaveShift=value;this.updateOctave();};
+        const octave=delta=>{this.stopAll(false);const value=Math.max(-1,Math.min(1,Number($('octaveShift').value)+delta));$('octaveShift').value=value;$('octaveShift').dispatchEvent(new Event('change',{bubbles:true}));SynthState.octaveShift=value;this.updateOctave();};
         $('octaveDown').addEventListener('click',()=>octave(-1));$('octaveUp').addEventListener('click',()=>octave(1));$('octaveShift').addEventListener('change',()=>this.updateOctave());
         $('whiteKeysOnlyToggle').addEventListener('change',()=>{for(const source of [...this.sources.keys()])this.up(source,true);this.updateKeyLabels();});
         $('keyboardLayout').addEventListener('change',e=>{for(const source of [...this.sources.keys()])this.up(source,true);KeyboardMapping.setProfile(e.target.value);});
@@ -352,7 +352,7 @@ const Studio = {
         document.addEventListener('keydown',e=>{
             if(e.key==='Escape'){this.stopAll();document.querySelectorAll('.modal').forEach(m=>m.style.display='none');return;}
             if((e.ctrlKey||e.metaKey)&&e.code==='KeyK'&&!e.altKey&&!e.target.closest('dialog,.modal')){e.preventDefault();$('presetSearch').focus();return;}
-            if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.target.closest('dialog,.modal,select,textarea,[contenteditable]:not([contenteditable="false"])'))return;
+            if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.target.closest('dialog,.modal,select,textarea,[contenteditable]:not([contenteditable="false"])'))return;
             const input=e.target.closest('input');
             if(input && (!['checkbox','range'].includes(input.type)||['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.code)))return;
             if(e.code==='ShiftLeft'||e.code==='ShiftRight'){if(input?.type!=='range'){e.preventDefault();Sustain.set(e.code,true);}return;}
@@ -364,7 +364,11 @@ const Studio = {
         });
         document.addEventListener('keyup',e=>{if(e.code==='ShiftLeft'||e.code==='ShiftRight')Sustain.set(e.code,false);this.up('key:'+e.code);});
         window.addEventListener('blur',()=>{Sustain.reset();this.stopDemo();for(const source of [...this.sources.keys()])this.up(source,true);if(this.ready){Voice.stopAllNotes(true);InstrumentVoice.panic();}pointers.clear();});
-        document.addEventListener('visibilitychange',()=>{if(document.hidden)this.stopAll();});
+        document.addEventListener('visibilitychange',()=>{
+            // Rhythm pauses in a hidden tab and picks up where it was on return.
+            if(document.hidden){this.pausedRhythm=['kickToggle','sidechainToggle','gateToggle'].filter(id=>$(id).checked);this.stopAll();}
+            else{(this.pausedRhythm||[]).forEach(id=>{$(id).checked=true;$(id).dispatchEvent(new Event('change'));});this.pausedRhythm=null;}
+        });
     },
     updateOctave(){const n=Number($('octaveShift').value);$('octaveDisplay').textContent='OCT '+(n>0?'+':'')+n;$('octaveDown').disabled=n<=-1;$('octaveUp').disabled=n>=1;},
     stopAll(stopRhythm=true) {
@@ -373,7 +377,7 @@ const Studio = {
         if(this.ready){Cthulhu.panic();Arpeggiator.stop();SynthState.arpeggiator.notes=[];Voice.stopAllNotes(true);if(stopRhythm)['kickToggle','sidechainToggle','gateToggle'].forEach(id=>{if($(id).checked){$(id).checked=false;$(id).dispatchEvent(new Event('change'));}});if(Synth.playbackAudio){Synth.playbackAudio.pause();if(this.recordingBlob)$('recordingStatus').textContent='Your take is ready';}}
         document.querySelectorAll('.key.active,[data-chord].active').forEach(k=>k.classList.remove('active'));
     },
-    stopDemo(){this.demoRequest=(this.demoRequest||0)+1;this.demoLoading=false;this.demoTimers.forEach(clearTimeout);this.demoTimers=[];if(this.ready&&this.demoPlaying){Voice.stopAllNotes(true);InstrumentVoice.panic();}this.demoPlaying=false;$('demoButton').innerHTML='<span>▶</span> Hear it';$('demoButton').classList.remove('playing');},
+    stopDemo(){this.demoRequest=(this.demoRequest||0)+1;this.demoLoading=false;clearInterval(this.demoTimer);clearTimeout(this.demoTimer);this.demoTimer=null;Transport.leave('demo');if(this.ready&&this.demoPlaying){Voice.stopAllNotes(true);InstrumentVoice.panic();}this.demoPlaying=false;$('demoButton').innerHTML='<span>▶</span> Hear it';$('demoButton').classList.remove('playing');},
     async playDemo() {
         if(!this.enableAudio())return;
         const request=this.demoRequest=(this.demoRequest||0)+1;
@@ -392,8 +396,21 @@ const Studio = {
         else if(category==='Bass'){events=[45,45,45,48,45,43,45,40,41,41,43,43,45,48,43,45].map((m,i)=>({notes:[CthulhuConfig.midiToNote(m)],at:i*beat*.5,length:beat*.34}));}
         else if(category==='Keys'){events=[['A3','C4','E4'],['F3','A3','C4'],['C4','E4','G4'],['G3','B3','D4']].map((notes,i)=>({notes,at:i*beat*2,length:beat*1.65}));}
         else{events=[69,76,72,76,67,74,71,74,65,72,69,72,67,71,74,72].map((m,i)=>({notes:[CthulhuConfig.midiToNote(m)],at:i*beat*.5,length:beat*(category==='Lead'?.39:.23)}));}
-        events.forEach((event,i)=>{this.demoTimers.push(setTimeout(()=>{if(this.demoPlaying)event.notes.forEach(note=>Voice.play(note,true,event.velocity??[.78,.63,.87,.72][i%4]));},event.at));this.demoTimers.push(setTimeout(()=>event.notes.forEach(note=>Voice.release(note,true)),event.at+event.length));});
-        const last=events.at(-1);this.demoTimers.push(setTimeout(()=>this.stopDemo(),last.at+last.length+300));
+        // Place the phrase on the shared beat grid so it lands with the pump and kick.
+        const queue=events.flatMap((event,i)=>event.notes.flatMap(note=>[
+            {beat:event.at/beat,on:true,note,velocity:event.velocity??[.78,.63,.87,.72][i%4]},
+            {beat:(event.at+event.length)/beat,on:false,note}])).sort((a,b)=>a.beat-b.beat||a.on-b.on);
+        Transport.join('demo');
+        const first=Transport.next(Transport.cursor(1),1).beat;
+        const schedule=()=>{
+            const now=Transport.now();
+            while(queue.length&&Transport.timeAt(first+queue[0].beat)<now+.06){
+                const event=queue.shift();
+                Voice.atTime(Transport.timeAt(first+event.beat),()=>event.on?Voice.play(event.note,true,event.velocity):Voice.release(event.note,true));
+            }
+            if(!queue.length){clearInterval(this.demoTimer);this.demoTimer=setTimeout(()=>this.stopDemo(),360);}
+        };
+        this.demoTimer=setInterval(schedule,20);schedule();
     },
     bindDialogs() {
         const confirmDialog=document.createElement('dialog');confirmDialog.id='confirmDialog';
@@ -417,6 +434,8 @@ const Studio = {
             const dialog=$('confirmDialog');$('confirmMessage').textContent=message;$('confirmAction').textContent=action;
             const finish=value=>{dialog.close();resolve(value);};
             $('cancelAction').onclick=()=>finish(false);$('confirmAction').onclick=()=>finish(true);
+            // Clicking outside the box closes it, which counts as keeping things as they are.
+            dialog.onclose=()=>{if(!dialog.open)resolve(false);};
             dialog.oncancel=e=>{e.preventDefault();finish(false);};dialog.showModal();$('cancelAction').focus();
         });
     },
@@ -516,5 +535,5 @@ function encodeWav(buffer) {
 Synth.updateVisualizer=()=>{};
 document.addEventListener('DOMContentLoaded',()=>Studio.init());
 if(new URLSearchParams(location.search).has('test')) {
-    window.BrowsynthTest = {Synth, SynthState, Voice, PresetManager, TuningSystem, Studio, FACTORY_PATCHES, KeyboardMapping, Tempo, TranceGate, PianoSamples, InstrumentVoice, Sustain, MIDIHandler, encodeWav};
+    window.BrowsynthTest = {Synth, SynthState, Voice, PresetManager, TuningSystem, Studio, FACTORY_PATCHES, KeyboardMapping, Tempo, TranceGate, PianoSamples, InstrumentVoice, Sustain, MIDIHandler, Transport, Arpeggiator, Cthulhu, BeatClock, WavetableEditor, Envelope, encodeWav};
 }
