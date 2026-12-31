@@ -85,11 +85,14 @@ const PianoSamples = {
 const InstrumentVoice = {
     active: new Set(),
     isPiano(type) { return ['grand','felt','dream'].includes(type); },
-    create(note,velocity=1) {
+    create(note,velocity=1,levelVelocity=velocity) {
         const ctx=Synth.audioContext,now=Voice.now(),c=SynthState.controls;
         const type=c.instrumentType.value,piano=this.isPiano(type);
         if(piano&&!PianoSamples.playable)return null;
         velocity=Math.max(.01,Math.min(1,velocity));
+        // A gentle strike keeps its soft recordings and harmonics even when
+        // Light touch raises the envelope level.
+        levelVelocity=Math.max(.01,Math.min(1,levelVelocity));
         let frequency=TuningSystem.noteToFreq(note),released=false,disposed=false,started=false,env=null;
         const nodes=[],sources=[],pitched=[],oscillators=[];
         const gainNode=ctx.createGain(),filter=ctx.createBiquadFilter(),tone=ctx.createBiquadFilter();
@@ -106,10 +109,14 @@ const InstrumentVoice = {
             filter.type=c.filterToggle.checked?c.filterType.value:'allpass';
             set(filter.frequency,Number(c.filterCutoff.value));set(filter.Q,Number(c.filterResonance.value));
         };
-        const updatePitchBend=bend=>{
+        const updatePitchBend=(bend,immediate=false)=>{
             pitchBend.bend=bend;
             const ratio=Math.pow(2,bend*pitchBend.range/12);
-            pitched.forEach(p=>p.param.setTargetAtTime(frequency*p.ratio*ratio,ctx.currentTime,.01));
+            pitched.forEach(p=>{
+                const value=frequency*p.ratio*ratio;
+                if(immediate)p.param.setValueAtTime(value,now);
+                else p.param.setTargetAtTime(value,ctx.currentTime,voice.mpe ? .003 : .01);
+            });
         };
         const addOsc=(ratio,level,tail=0,wave='sine',cents=0)=>{
             if(frequency*ratio>ctx.sampleRate*.45)return null;
@@ -208,17 +215,14 @@ const InstrumentVoice = {
             if(disposed)return;disposed=true;
             sources.forEach(source=>{try{source.stop();}catch{}source.disconnect();});nodes.forEach(node=>node.disconnect());
             this.active.delete(voice);
-            if(SynthState.activeVoices[note]===voice){
-                delete SynthState.activeVoices[note];SynthState.activeNotes.delete(note);
-                document.querySelector(`.key[data-note="${note}"]`)?.classList.remove('active');
-            }
+            Voice.forget(voice);
         };
         const voice={get env(){return env;},gainNode,filter,oscillators,sources,pitchBend,updateVoice,updatePitchBend,dispose,
             retune(next){frequency=next;updatePitchBend(pitchBend.bend);},
             start(){
                 started=true;
                 const attack=Math.max(.002,Number(c.attack.value));
-                const peak=(piano?1.25:type==='organ'?.38:.5)*Math.pow(velocity,piano?.65:1);
+                const peak=(piano?1.25:type==='organ'?.38:.5)*Math.pow(levelVelocity,piano?.65:1);
                 gainNode.gain.setValueAtTime(0,now);gainNode.gain.linearRampToValueAtTime(peak,now+attack);
                 const level=peak*Number(c.sustain.value),tau=Math.max(.01,decay/4);
                 gainNode.gain.setTargetAtTime(level,now+attack,tau);
@@ -251,7 +255,13 @@ const Sustain = {
     set(source,enabled){
         enabled?this.sources.add(source):this.sources.delete(source);
         document.getElementById('sustainButton')?.setAttribute('aria-pressed',String(this.on));
-        if(!this.on){const notes=[...this.pending];this.pending.clear();notes.forEach(note=>Voice.release(note,true));}
+        this.flush();
+    },
+    flush(){
+        if(this.on)return;
+        for(const key of this.pending){
+            if(!MPE.pedalDown(SynthState.activeVoices[key])) Voice.release(key,true);
+        }
     },
     reset(){this.sources.clear();this.pending.clear();document.getElementById('sustainButton')?.setAttribute('aria-pressed','false');}
 };

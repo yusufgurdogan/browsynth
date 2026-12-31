@@ -18,9 +18,18 @@ Open **http://localhost:4173**. Click **Enable audio**, or press **Hear it** to 
 - **Keys → Auto layout** reads your keyboard layout where supported and learns labels as you play. Choose **Türkçe Q** or **English (US)** to set labels explicitly. On Turkish Q, **ç → D4**, **. → E4**, and **ş → D♯4**. White Keys Only updates the labels and mapping together.
 - Touch the piano, connect a MIDI keyboard, or use the **Am / F / C / G** chord pads.
 - **Hold** latches notes. **Stop all** or **Esc** releases notes and stops rhythm.
-- **Sustain** lets released notes ring; hold **Shift** for a momentary pedal, or use MIDI CC64. Repeated notes still retrigger with the pedal down. **Touch** selects Soft, Natural, or Firm strikes on the computer keyboard and chord pads; MIDI uses its own playing velocity.
+- **Sustain** lets released notes ring. Hold **Shift** for a momentary pedal, or use MIDI CC64. Repeated notes still retrigger with the pedal down. **Touch** selects Soft, Natural, or Firm strikes on the computer keyboard and chord pads. Standard MIDI uses the keyboard's own velocity.
 - **Space** auditions the current sound when a control isn't focused. **Ctrl/Cmd + K** opens library search; the slash key plays a note.
 - Drag knobs vertically. Hold **Shift** for fine control, use arrow keys on a focused knob, or double-click to restore the patch value.
+
+## Seaboard BLOCK and MPE
+
+1. In ROLI Dashboard, start with **MPE**, **Lower Zone**, **15 channels** and **48 semitones** of pitch bend. You can match a different zone or range in Browsynth under **Match ROLI Dashboard**.
+2. Click **MIDI** and allow MIDI input. Auto-detect recognizes Seaboard and BLOCKS ports and listens for MPE zone announcements. If a generic input shows **Standard**, select **Seaboard / MPE**. The manual mode applies to all inputs.
+3. Try **Soft Focus** with two fingers. Hold one still, glide the other sideways to bend its pitch, press to swell, and slide up the key to brighten it. A quick lift shortens the release.
+4. Open **MIDI** while playing to see the incoming and adjusted strike. **Light touch** starts at 65%. Raise it to bring quiet notes forward or set it to 0% for the original response. Your preferences stay in this browser when you change sounds.
+
+Direct playing supports independent gestures in one zone per input. The arpeggiator and step sequencer generate their own notes. Choose **Standard MIDI** for a single-channel setup with a shared pitch wheel and filter.
 
 ## What's inside
 
@@ -46,6 +55,7 @@ The core interface and built-in tunings work offline. MIDI and recording support
 - `style.css` — responsive studio styling
 - `editors.css` — wavetable and step-sequencer layouts
 - `engine.js` — Web Audio synthesis, MIDI, tuning, and sequencers
+- `mpe.js` — Seaboard gestures, MIDI expression settings and touch monitor
 - `instruments.js` — sampled piano, electric pianos, mallets, organ, strings, choir, and sustain
 - `samples/piano/` — locally hosted piano recordings, source manifest, attribution, and license
 - `scripts/prepare-piano.py` — reproducible sample preparation (Python and ffmpeg)

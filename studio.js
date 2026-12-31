@@ -22,7 +22,7 @@ const Studio = {
         this.bindRecording();
         this.bindDialogs();
         $('startButton').addEventListener('click', () => this.enableAudio());
-        $('midiEnableButton').addEventListener('click', () => this.enableAudio(), {capture:true});
+        MidiPanel.init();
         $('cthulhuButton').addEventListener('click', () => this.enableAudio(), {capture:true});
         $('openWavetableEditor').addEventListener('click', () => this.enableAudio(), {capture:true});
         $('tuningFile').addEventListener('click', () => this.enableAudio(), {capture:true});
@@ -176,7 +176,11 @@ const Studio = {
         catch(error){console.warn('Piano loading failed:',error.message);this.updateInstrumentStatus();return false;}
     },
     enableAudio() {
-        if (this.ready) { if (Synth.audioContext.state === 'suspended') Synth.audioContext.resume(); return true; }
+        if (this.ready) {
+            // Offline renders are driven by the test or export clock.
+            if (Synth.audioContext.state === 'suspended' && !Synth.audioContext.startRendering) Synth.audioContext.resume();
+            return true;
+        }
         try {
             const snapshot=this.snapshot();
             Synth.initAudioContext();
@@ -369,7 +373,7 @@ const Studio = {
             if(note){e.preventDefault();this.stopDemo();this.down('key:'+e.code,[note]);}
         });
         document.addEventListener('keyup',e=>{if(e.code==='ShiftLeft'||e.code==='ShiftRight')Sustain.set(e.code,false);this.up('key:'+e.code);});
-        window.addEventListener('blur',()=>{Sustain.reset();this.stopDemo();for(const source of [...this.sources.keys()])this.up(source,true);if(this.ready){Voice.stopAllNotes(true);InstrumentVoice.panic();}pointers.clear();});
+        window.addEventListener('blur',()=>{MPE.reset();Sustain.reset();this.stopDemo();for(const source of [...this.sources.keys()])this.up(source,true);if(this.ready){Voice.stopAllNotes(true);InstrumentVoice.panic();}pointers.clear();});
         document.addEventListener('visibilitychange',()=>{
             // Rhythm pauses in a hidden tab and picks up where it was on return.
             if(document.hidden){this.pausedRhythm=['kickToggle','sidechainToggle','gateToggle'].filter(id=>$(id).checked);this.stopAll();}
@@ -378,7 +382,7 @@ const Studio = {
     },
     updateOctave(){const n=Number($('octaveShift').value);$('octaveDisplay').textContent='OCT '+(n>0?'+':'')+n;$('octaveDown').disabled=n<=-1;$('octaveUp').disabled=n>=1;},
     stopAll(stopRhythm=true) {
-        Sustain.reset();InstrumentVoice.panic();
+        MPE.reset();Sustain.reset();InstrumentVoice.panic();
         this.stopDemo();for(const source of [...this.sources.keys()])this.up(source,true);this.sources.clear();this.noteOwners.clear();
         if(this.ready){Cthulhu.panic();Arpeggiator.stop();SynthState.arpeggiator.notes=[];Voice.stopAllNotes(true);if(stopRhythm)['kickToggle','sidechainToggle','gateToggle'].forEach(id=>{if($(id).checked){$(id).checked=false;$(id).dispatchEvent(new Event('change'));}});if(Synth.playbackAudio){Synth.playbackAudio.pause();if(this.recordingBlob)$('recordingStatus').textContent='Your take is ready';}}
         document.querySelectorAll('.key.active,[data-chord].active').forEach(k=>k.classList.remove('active'));
@@ -542,5 +546,5 @@ function encodeWav(buffer) {
 Synth.updateVisualizer=()=>{};
 document.addEventListener('DOMContentLoaded',()=>Studio.init());
 if(new URLSearchParams(location.search).has('test')) {
-    window.BrowsynthTest = {Synth, SynthState, Voice, PresetManager, TuningSystem, Studio, FACTORY_PATCHES, KeyboardMapping, Tempo, TranceGate, PianoSamples, InstrumentVoice, Sustain, MIDIHandler, Transport, Arpeggiator, Cthulhu, BeatClock, WavetableEditor, Envelope, encodeWav};
+    window.BrowsynthTest = {Synth, SynthState, Voice, PresetManager, TuningSystem, Studio, FACTORY_PATCHES, KeyboardMapping, Tempo, TranceGate, PianoSamples, InstrumentVoice, Sustain, MIDIHandler, MPE, MidiPanel, Transport, Arpeggiator, Cthulhu, BeatClock, WavetableEditor, Envelope, encodeWav};
 }

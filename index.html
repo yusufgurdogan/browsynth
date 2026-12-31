@@ -13,13 +13,14 @@
   <script defer src="instruments.js"></script>
   <script defer src="presets.js"></script>
   <script defer src="keyboard.js"></script>
+  <script defer src="mpe.js"></script>
   <script defer src="studio.js"></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="./" aria-label="Browsynth home"><svg viewBox="0 0 36 30" aria-hidden="true"><path d="M1 16h6L12 4l10 23 6-11h7"/></svg>browsynth</a>
     <span class="brand-caption">YOUR BROWSER IS AN INSTRUMENT.</span>
-    <div class="topbar-actions"><span class="audio-status" id="audioStatus"><i></i>Sound is off</span><button id="midiEnableButton" class="quiet-button" title="Connect a MIDI keyboard">⌘ <span>MIDI</span></button><button id="helpButton" class="icon-button" aria-label="Keyboard shortcuts">?</button></div>
+    <div class="topbar-actions"><span class="audio-status" id="audioStatus"><i></i>Sound is off</span><button id="midiEnableButton" aria-haspopup="dialog" class="quiet-button" title="Connect a MIDI keyboard" aria-label="MIDI input and touch settings">♬ <span>MIDI</span></button><button id="helpButton" class="icon-button" aria-label="Keyboard shortcuts">?</button></div>
   </header>
   <div class="workspace">
     <aside class="library" aria-label="Sound library">
@@ -451,6 +452,7 @@
                         <option value="1">+1</option>
                     </select>
                 </div>
+                <button id="midiSettingsButton" aria-haspopup="dialog">MIDI &amp; Seaboard settings</button>
             </div>
             <div class="control-group">
                 <h2>Tuning</h2>
@@ -628,6 +630,52 @@
     </div>
 
 
+  <dialog id="midiDialog" aria-labelledby="midiTitle">
+    <div class="dialog-heading">
+      <div><span class="eyebrow">MIDI INPUT</span><h2 id="midiTitle">Touch &amp; expression</h2></div>
+      <button data-close-dialog class="icon-button" aria-label="Close MIDI settings">×</button>
+    </div>
+    <div class="midi-connection">
+      <span id="midiStatus" role="status"></span>
+      <button class="primary-button" id="midiConnect">Connect MIDI</button>
+    </div>
+    <div class="midi-row">
+      <label for="midiMode">Input mode</label>
+      <select id="midiMode">
+        <option value="auto">Auto-detect</option>
+        <option value="mpe">Seaboard / MPE</option>
+        <option value="standard">Standard MIDI</option>
+      </select>
+    </div>
+    <div id="mpeControls">
+      <div class="midi-row">
+        <label for="mpeBoost">Light touch</label>
+        <output for="mpeBoost" id="mpeBoostValue"></output>
+      </div>
+      <input type="range" id="mpeBoost" min="0" max="100" step="1" aria-describedby="mpeHint">
+      <p id="mpeHint">Turn up to hear softer strikes. At 0% you get the original velocity.</p>
+      <div class="midi-monitor">
+        <div class="midi-row"><span class="eyebrow">LIVE TOUCH</span><span id="mpeNote">Play your Seaboard</span></div>
+        <div id="mpeMeters"></div>
+        <p>Press to swell, glide for pitch and slide for brightness. Lift quickly for a shorter tail.</p>
+      </div>
+      <details id="mpeSetup">
+        <summary>Match ROLI Dashboard</summary>
+        <div class="midi-row"><label for="mpeZone">MPE zone</label>
+          <select id="mpeZone"><option value="0">Lower · 2–16</option><option value="15">Upper · 15–1</option></select>
+        </div>
+        <div class="midi-row"><label for="mpeRange">Glide range in semitones</label>
+          <input type="number" id="mpeRange" min="1" max="96" step="1" required>
+        </div>
+        <p>For Seaboard BLOCK, start with MPE, lower zone and ±48. Use direct play for individual gestures. Arpeggiators play their own notes.</p>
+      </details>
+    </div>
+    <p id="midiStandard" hidden>Standard MIDI uses the original velocity and shared pitch and filter controls.</p>
+    <div class="dialog-actions">
+      <button id="midiReset">Reset settings</button>
+      <button data-close-dialog class="primary-button">Done</button>
+    </div>
+  </dialog>
   <dialog id="saveDialog"><form id="savePatchForm"><div class="dialog-heading"><div><span class="eyebrow">MAKE IT YOURS</span><h2>Save your sound.</h2></div><button type="button" data-close-dialog class="icon-button" aria-label="Close save dialog">×</button></div><label for="patchNameInput">Patch name</label><input id="patchNameInput" type="text" maxlength="60" required autocomplete="off" placeholder="Something worth remembering"><p>Your patches stay in this browser. Download a backup to take them with you.</p><p id="saveError" class="error" hidden></p><div class="dialog-actions"><button type="button" id="downloadPatch">Download patch</button><button type="submit" class="primary-button">Save to library</button></div></form></dialog>
   <dialog id="helpDialog"><div class="dialog-heading"><div><span class="eyebrow">QUICK START</span><h2>Follow your ears.</h2></div><button data-close-dialog class="icon-button" aria-label="Close help">×</button></div><p>Pick a sound, hit <b>Hear it</b>, then start turning things.</p><p id="helpMode"></p><dl class="shortcut-list"><div><dt id="helpLowerKeys">Z X C V B N M</dt><dd>Lower octave</dd></div><div><dt id="helpUpperKeys">Q W E R T Y U</dt><dd>Upper octave</dd></div><div><dt id="helpBlackKeys">S D G H J / 2 3 5 6 7</dt><dd>Black keys</dd></div><div><dt>Space</dt><dd>Play / stop the demo</dd></div><div><dt>Esc</dt><dd>Stop all sound</dd></div><div><dt>Ctrl / Cmd + K</dt><dd>Search your library</dd></div></dl><p>Drag knobs up or down. Hold Shift for fine adjustments. Use arrow keys when a control is focused. Double-click a knob to return to the current patch value.</p><p>Chord pads and piano keys support touch. Hold keeps notes playing until you release them or press Stop all.</p></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

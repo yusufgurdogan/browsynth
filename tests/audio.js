@@ -58,6 +58,7 @@ run.addEventListener('click',async()=>{
         report(select.value==='custom'&&Studio.snapshot().__gate.pattern[0]===1,'Edited gate steps become Custom and survive a patch snapshot');
         await checkGate(frame,report);
         await checkTiming(frame,report);
+        await checkMPE(frame, report);
     }catch(error){report(false,error.stack||error.message);}
     results.textContent+=`\n${failures?'FAILED: '+failures+' checks':'ALL CHECKS PASSED'}`;
     results.className=failures?'fail':'pass';run.disabled=false;

@@ -37,3 +37,34 @@
 @media(min-width:901px){.topbar{height:74px}.workspace{min-height:calc(100vh - 74px)}.instrument-heading{margin-bottom:17px}.patch-stage{margin-bottom:18px}.scope{height:203px}.scope #visualizer{height:132px}.control-group:has(#attack){grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 1px}.control-group:has(#attack) .envelope-graph{height:83px}.control-group:has(#attack) .circular-control{transform:scale(.77);transform-origin:top center;margin-bottom:-14px}.control-group:has(#attack) .control>label{font-size:9px}.panel-grid>.control-group{min-height:248px}.library{position:sticky;top:0;height:calc(100vh - 74px);overflow:hidden;gap:16px}.library-list{overflow-y:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#46513d transparent}.library-foot{padding:16px 2px 2px;margin-top:auto}.performance{margin-top:16px}}
 @media(min-width:901px){.control-group:has(#unison){grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 2px}.control-group:has(#unison) .circular-control{transform:scale(.9);transform-origin:top center;margin-bottom:-8px}.library{height:100vh}}
 @media(min-width:901px) and (max-width:1250px){#panel-sound:not(.instrument-mode){grid-template-columns:repeat(2,minmax(0,1fr))}#panel-sound.instrument-mode{grid-template-columns:1fr 1fr}#panel-sound.instrument-mode>.control-group:has(#attack){grid-column:1/-1}}
+
+/* MIDI input and Seaboard expression */
+#midiDialog{width:470px;max-height:calc(100dvh - 32px);overflow-y:auto}
+#midiDialog .dialog-heading{margin-bottom:16px}
+#midiDialog label{color:var(--text);font-size:13px}
+#midiDialog p{margin:6px 0 0;color:#b0bda8;font-size:12px;line-height:1.5}
+.midi-row,.midi-connection{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.midi-connection{padding:12px 0;border-block:1px solid var(--line);font-size:12px;color:#c8d4be}
+#midiStatus{overflow-wrap:anywhere}
+#midiConnect{flex-shrink:0;padding:6px 12px}
+.midi-row{margin-top:16px}
+#midiDialog select{max-width:63%}
+#mpeRange{width:77px}
+#mpeBoost{width:100%;margin:7px 0 0;height:20px}
+#mpeBoostValue{font:14px var(--mono);color:var(--lime)}
+.midi-monitor{background:#151a14;border:1px solid #354032;border-radius:9px;margin:19px 0 16px;padding:15px}
+.midi-monitor .midi-row{margin:0}
+#mpeNote{font:11px var(--mono);color:#adbda0}
+#mpeMeters{display:grid;grid-template-columns:1.35fr repeat(4,1fr);gap:12px;margin:14px 0}
+#mpeMeters span{font-size:11px;text-transform:capitalize;color:#b0bda8}
+#mpeMeters b{display:block;font:13px var(--mono);margin:4px 0 8px}
+#mpeMeters i{display:block;height:4px;border-radius:4px;background:linear-gradient(to right,var(--lime) var(--reading),#394536 var(--reading))}
+#mpeSetup summary{cursor:pointer;color:#c8d4be;font-size:12px}
+#mpeSetup[open] p{margin-top:14px}
+@media(max-width:470px){
+  #midiDialog{padding:18px}
+  .midi-monitor{padding:10px}
+  #mpeMeters{gap:6px}
+  #mpeMeters b{font-size:11px}
+  #midiDialog h2{font-size:21px}
+}

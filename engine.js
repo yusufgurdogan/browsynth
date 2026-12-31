@@ -182,8 +182,8 @@ const TuningSystem = {
     refreshActiveVoices() {
         if (!Synth.audioContext) return;
         const now = Synth.audioContext.currentTime;
-        Object.entries(SynthState.activeVoices).forEach(([note, voice]) => {
-            const frequency = this.noteToFreq(note);
+        Object.values(SynthState.activeVoices).forEach(voice => {
+            const frequency = this.noteToFreq(voice.note);
             if (voice.retune) { voice.retune(frequency); return; }
             voice.oscillators.forEach(osc => {
                 osc.frequency.setValueAtTime(frequency, now);
@@ -1284,6 +1284,7 @@ const MIDIHandler = {
 
     async init() {
         if (this.enabled) return true; // Already initialized
+        if (this.status === 'connecting') return false;
 
         if (!navigator.requestMIDIAccess) {
             console.log('Web MIDI API not supported');
@@ -1292,6 +1293,7 @@ const MIDIHandler = {
         }
 
         try {
+            this.updateButton('connecting');
             this.midiAccess = await navigator.requestMIDIAccess();
             this.midiAccess.onstatechange = (e) => this.onStateChange(e);
             this.connectInputs();
@@ -1305,26 +1307,32 @@ const MIDIHandler = {
     },
 
     connectInputs() {
-        this.inputs = [];
-        for (const input of this.midiAccess.inputs.values()) {
-            input.onmidimessage = (e) => this.onMessage(e);
-            this.inputs.push(input);
-            console.log('MIDI input connected:', input.name);
+        const inputs = [...this.midiAccess.inputs.values()].filter(input => input.state !== 'disconnected');
+        const previous = this.inputs;
+        this.inputs = inputs;
+        for (const input of previous) {
+            if (inputs.includes(input)) continue;
+            input.onmidimessage = null;
+            if (!MPE.disconnect(input)) this.allNotesOff();
+        }
+        for (const input of inputs) {
+            MPE.port(input);
+            input.onmidimessage = e => this.onMessage(e, input);
         }
         this.updateButton(this.inputs.length > 0 ? 'connected' : 'disconnected');
     },
 
     onStateChange(e) {
-        console.log('MIDI state change:', e.port.name, e.port.state);
-        if (e.port.state === 'disconnected') {
-            this.allNotesOff();
-        }
-        this.connectInputs();
+        if (e.port.type === 'input') this.connectInputs();
     },
 
-    onMessage(e) {
+    onMessage(e, input = e.target) {
         const [status, note, velocity] = e.data;
         const command = status >> 4;
+        if (command < 8 || command > 14 || note == null || note > 127 ||
+            (command !== 13 && command !== 12 && (velocity == null || velocity > 127))) return;
+        if (command === 9 && velocity && (Studio.demoPlaying || Studio.demoLoading)) Studio.stopDemo();
+        if (MPE.receive(input, status & 15, command, note, velocity)) return;
 
         // Note On
         if (command === 9 && velocity > 0) {
@@ -1403,6 +1411,7 @@ const MIDIHandler = {
     },
 
     allNotesOff() {
+        MPE.reset();
         Sustain.reset();
         Cthulhu.panic();
         SynthState.arpeggiator.notes = [];
@@ -1418,6 +1427,8 @@ const MIDIHandler = {
     },
 
     updateButton(status) {
+        this.status = status;
+        MidiPanel.refresh();
         const btn = document.getElementById('midiEnableButton');
         if (!btn) return;
 
@@ -1425,6 +1436,9 @@ const MIDIHandler = {
         btn.classList.remove('midi-connected', 'midi-disconnected', 'midi-denied', 'midi-unsupported');
 
         switch (status) {
+            case 'connecting':
+                btn.title = 'Waiting for MIDI access';
+                break;
             case 'connected':
                 btn.classList.add('midi-connected');
                 btn.title = 'MIDI Connected: ' + this.inputs.map(i => i.name).join(', ');
@@ -1440,7 +1454,6 @@ const MIDIHandler = {
             case 'unsupported':
                 btn.classList.add('midi-unsupported');
                 btn.title = 'Web MIDI not supported in this browser';
-                btn.disabled = true;
                 break;
             default:
                 btn.title = 'Click to enable MIDI input';
@@ -1463,7 +1476,9 @@ const Voice = {
     // Notes held as plain voices, handed over when an arpeggiator takes control
     takeHeldNotes() {
         if (Studio.demoPlaying) Studio.stopDemo();
-        const held = [...SynthState.activeNotes].filter(note => !Sustain.pending.has(note));
+        const held = [...new Set(Object.values(SynthState.activeVoices)
+            .filter(voice => !Sustain.pending.has(voice.key) && !voice.mpe?.released)
+            .map(voice => voice.note))];
         Sustain.pending.clear();
         this.stopAllNotes(true);
         return held;
@@ -1475,12 +1490,12 @@ const Voice = {
         return Math.pow(count, 0.5 * Number(SynthState.controls.unisonPower.value) - 1);
     },
 
-    create(note, velocity = 1) {
+    create(note, velocity = 1, touch = null) {
         if (!Synth.audioContext) return null;
 
         // Check synth mode and create appropriate voice
         const synthMode = SynthState.controls.synthMode.value;
-        if (synthMode === 'instrument') return InstrumentVoice.create(note, velocity);
+        if (synthMode === 'instrument') return InstrumentVoice.create(note, touch?.strike ?? velocity, velocity);
         if (synthMode === 'piano') {
             return StringVoice.create(note);
         }
@@ -1496,7 +1511,7 @@ const Voice = {
         const spread = SynthState.controls.stereoSpread ? parseFloat(SynthState.controls.stereoSpread.value) : 0;
         const blend = SynthState.controls.unisonBlend ? parseFloat(SynthState.controls.unisonBlend.value) : 1;
         const glideTime = SynthState.controls.glideTime ? parseFloat(SynthState.controls.glideTime.value) : 0;
-        const glideFrom = (glideTime > 0.001 && SynthState.lastFrequency &&
+        const glideFrom = (!touch && glideTime > 0.001 && SynthState.lastFrequency &&
             Math.abs(SynthState.lastFrequency - frequency) > 0.01) ? SynthState.lastFrequency : null;
         const isWavetable = synthMode === 'wavetable' && SynthState.wavetable.periodicWave;
 
@@ -1596,21 +1611,21 @@ const Voice = {
             range: parseInt(SynthState.controls.pitchBendRange?.value) || 2
         };
 
-        const updatePitchBend = (bend) => {
+        const updatePitchBend = (bend, immediate = false) => {
             const now = changeTime();
             pitchBend.bend = bend; // remembered so updateVoice() preserves the bend
             const bendRange = pitchBend.range * 100; // Convert semitones to cents
-            subOsc.detune.setTargetAtTime(bend * bendRange, now, 0.01);
+            const set = (osc, cents) => immediate ? osc.detune.setValueAtTime(cents, now)
+                : osc.detune.setTargetAtTime(cents, now, touch ? .003 : .01);
+            set(subOsc, bend * bendRange);
+            set(fmOsc, bend * bendRange);
             oscillators.forEach((osc, i) => {
                 const count = oscillators.length;
                 const currentDetune = Number(SynthState.controls.detune.value);
                 const detuneAmount = count > 1 ? (i / (count - 1) - 0.5) * currentDetune : 0;
                 const totalDetune = detuneAmount + bend * bendRange;
 
-                // Ensure the value is finite and within a reasonable range
-                const clampedDetune = Math.max(-4800, Math.min(4800, isFinite(totalDetune) ? totalDetune : 0));
-
-                osc.detune.setTargetAtTime(clampedDetune, now, 0.01);
+                set(osc, totalDetune);
             });
         };
 
@@ -1676,7 +1691,7 @@ const Voice = {
                 const offset = newUnisonCount > 1 ? (i / (newUnisonCount - 1) - 0.5) : 0;
                 const bendCents = pitchBend.bend * pitchBend.range * 100;
                 const totalDetune = offset * newDetune + bendCents;
-                osc.detune.setValueAtTime(Math.max(-4800, Math.min(4800, isFinite(totalDetune) ? totalDetune : 0)), now);
+                osc.detune.setValueAtTime(totalDetune, now);
 
                 const chain = unisonChains[i];
                 chain.gain.gain.setValueAtTime((1 - (1 - newBlend) * Math.min(1, Math.abs(offset) * 2)) * Voice.unisonLevel(newUnisonCount), now);
@@ -1724,14 +1739,14 @@ const Voice = {
             }
         };
 
-        SynthState.lastFrequency = frequency;
+        if (!touch) SynthState.lastFrequency = frequency;
 
         return {
             oscillators, unisonChains, gainNode, filter, fmOsc, fmGain, subOsc, subGain, noiseOsc, noiseGain, lfo, lfoGain, updateVoice, updatePitchBend, pitchBend, frequency
         };
     },
 
-    play(note, isArpeggiator = false, velocity = 1) {
+    play(note, isArpeggiator = false, velocity = 1, touch = null) {
         if (!Synth.audioContext) return;
         if (SynthState.cthulhu && SynthState.cthulhu.enabled && !isArpeggiator) {
             Cthulhu.handleNoteOn(note);
@@ -1741,21 +1756,26 @@ const Voice = {
             Arpeggiator.addNote(note);
             return;
         }
-        // Every press is heard: a note that is already sounding starts again.
-        if (Sustain.pending.has(note) || SynthState.activeVoices[note]) this.release(note, true);
+        // A pitch can belong to several fingers. Keep its display name separate
+        // from the key used for voice lifetime, stealing and sustain.
+        const key = touch ? touch.key : note;
+        if (SynthState.activeVoices[key]) this.release(key, true);
+        const keys = Object.keys(SynthState.activeVoices);
+        if (keys.length >= SynthConfig.maxPolyphony) this.release(keys[0], true);
 
-        if (Object.keys(SynthState.activeVoices).length >= SynthConfig.maxPolyphony) {
-            this.release(Object.keys(SynthState.activeVoices)[0], true);
-        }
-
-        const voice = this.create(note, velocity);
+        const voice = this.create(note, velocity, touch);
         if (!voice) return;
+        voice.note = note;
+        voice.key = key;
+        SynthState.activeVoices[key] = voice;
+        SynthState.activeNotes.add(key);
+        if (touch) MPE.attach(voice, touch);
+        else voice.updatePitchBend?.(Number(SynthState.controls.pitchBendWheel?.value) || 0);
+        Synth.recordNoteEvent(note, true);
+        document.querySelector(`.key[data-note="${note}"]`)?.classList.add('active');
 
         if (voice.start) {
-            SynthState.activeVoices[note] = voice; SynthState.activeNotes.add(note);
-            voice.start(); voice.updatePitchBend(Number(SynthState.controls.pitchBendWheel.value)||0);
-            Synth.recordNoteEvent(note, true);
-            document.querySelector(`.key[data-note="${note}"]`)?.classList.add('active');
+            voice.start();
             return;
         }
 
@@ -1775,34 +1795,14 @@ const Voice = {
             voice.attackGain.gain.setValueAtTime(0.3 * velocity, now);
             voice.attackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
 
-            SynthState.activeVoices[note] = voice;
-            SynthState.activeNotes.add(note);
-            Synth.recordNoteEvent(note, true);
-
-            const keyElement = document.querySelector(`.key[data-note="${note}"]`);
-            if (keyElement) keyElement.classList.add('active');
             return;
         }
-
-        if (Object.keys(SynthState.activeVoices).length >= SynthConfig.maxPolyphony) {
-            const oldestNote = Object.keys(SynthState.activeVoices)[0];
-            this.release(oldestNote, true);
-        }
-
-        if (voice && voice.updatePitchBend) {
-            const currentPitchBend = parseFloat(SynthState.controls.pitchBendWheel?.value) || 0;
-            voice.updatePitchBend(currentPitchBend);
-        }
-        SynthState.activeVoices[note] = voice;
-        SynthState.activeNotes.add(note);
-        Synth.recordNoteEvent(note, true);
 
         const now = this.now();
         const attackTime = parseFloat(SynthState.controls.attack.value);
         const decayTime = parseFloat(SynthState.controls.decay.value);
         const sustainLevel = parseFloat(SynthState.controls.sustain.value);
 
-        // Adjust the peak level based on the number of active voices
         const peakLevel = 0.46 * velocity;
         const sustainedLevel = sustainLevel * peakLevel;
 
@@ -1839,25 +1839,37 @@ const Voice = {
             voice.filter.frequency.linearRampToValueAtTime(filterPeakFreq, now + attackTime);
             voice.filter.frequency.exponentialRampToValueAtTime(Math.max(20, filterStartFreq), now + attackTime + Math.max(0.01, decayTime));
         }
-
-        const keyElement = document.querySelector(`.key[data-note="${note}"]`);
-        if (keyElement) keyElement.classList.add('active');
     },
 
-    release(note, isArpeggiator = false) {
-        if (SynthState.cthulhu && SynthState.cthulhu.enabled && !isArpeggiator) {
-            Cthulhu.handleNoteOff(note);
+    unhighlight(note) {
+        const held = Object.values(SynthState.activeVoices).some(v =>
+            v.note === note && !Sustain.pending.has(v.key));
+        if (!held) document.querySelector(`.key[data-note="${note}"]`)?.classList.remove('active');
+    },
+
+    forget(voice) {
+        if (SynthState.activeVoices[voice.key] !== voice) return;
+        delete SynthState.activeVoices[voice.key];
+        SynthState.activeNotes.delete(voice.key);
+        Sustain.pending.delete(voice.key);
+        this.unhighlight(voice.note);
+    },
+
+    release(key, isArpeggiator = false) {
+        if (SynthState.cthulhu?.enabled && !isArpeggiator) {
+            Cthulhu.handleNoteOff(key);
             return;
         }
         if (SynthState.arpeggiator.isOn && !isArpeggiator) {
-            Arpeggiator.removeNote(note);
+            Arpeggiator.removeNote(key);
             return;
         }
 
-        const voice = SynthState.activeVoices[note];
-        if (voice && Sustain.on && !isArpeggiator) {
-            Sustain.pending.add(note);
-            document.querySelector(`.key[data-note="${note}"]`)?.classList.remove('active');
+        const voice = SynthState.activeVoices[key];
+        if (!voice) return;
+        if (!isArpeggiator && (Sustain.on || MPE.pedalDown(voice))) {
+            Sustain.pending.add(key);
+            this.unhighlight(voice.note);
             return;
         }
         // A quick tap can end within one tick of the audio clock, before the note
@@ -1865,15 +1877,12 @@ const Voice = {
         if (voice?.env && !isArpeggiator) {
             const spoken = voice.env.start + Math.min(voice.env.attack, 0.15) + 0.02;
             if (spoken > this.now()) {
-                this.atTime(spoken, () => this.release(note, true));
+                this.atTime(spoken, () => this.release(key, true));
                 return;
             }
         }
-        Sustain.pending.delete(note);
-        Synth.recordNoteEvent(note, false);
-        if (!voice) return;
-
-        const releaseTime = parseFloat(SynthState.controls.release.value);
+        Synth.recordNoteEvent(voice.note, false);
+        const releaseTime = Number(SynthState.controls.release.value) * (voice.mpe?.tail ?? 1);
 
         // If voice has custom release method, use it
         if (voice.release) {
@@ -1920,11 +1929,7 @@ const Voice = {
             }, (now - Synth.audioContext.currentTime + releaseTime) * 1000);
         }
 
-        delete SynthState.activeVoices[note];
-        SynthState.activeNotes.delete(note);
-
-        const keyElement = document.querySelector(`.key[data-note="${note}"]`);
-        if (keyElement) keyElement.classList.remove('active');
+        this.forget(voice);
     },
     stopAllNotes: function (isArpeggiator = false) {
         if (SynthState.cthulhu && SynthState.cthulhu.enabled && !isArpeggiator) {
@@ -2034,7 +2039,16 @@ const StringVoice = {
             mainGain,
             filter,
             frequency,
-            release,  // Add release method to returned object
+            release,
+            pitchBend: { bend: 0, range: 2 },
+            updatePitchBend(bend, immediate = false) {
+                this.pitchBend.bend = bend;
+                const cents = bend * this.pitchBend.range * 100;
+                for (const osc of [...oscs, attackOsc]) {
+                    if (immediate) osc.detune.setValueAtTime(cents, now);
+                    else osc.detune.setTargetAtTime(cents, Voice.now(), .003);
+                }
+            },
             updateVoice: () => {
                 filter.frequency.value = 5000;
                 gains.forEach((gain, i) => {
@@ -3234,11 +3248,6 @@ const UI = {
             }
         });
 
-        // MIDI enable button (opt-in, no auto-request)
-        document.getElementById('midiEnableButton').addEventListener('click', () => {
-            MIDIHandler.init();
-        });
-
         // Equal divisions are generated locally, so tuning works offline.
         SynthState.controls.tuningPreset.addEventListener('change', (e) => {
             const divisions = parseInt(e.target.value, 10);
@@ -3750,7 +3759,7 @@ const Synth = {
     updatePitchBendRange(range) {
         const clampedRange = Math.max(1, Math.min(24, range)); // Clamp range between 1 and 24 semitones
         Object.values(SynthState.activeVoices).forEach(voice => {
-            if (!voice.pitchBend || !voice.updatePitchBend) return;
+            if (voice.mpe || !voice.pitchBend || !voice.updatePitchBend) return;
             voice.pitchBend.range = clampedRange;
             voice.updatePitchBend(voice.pitchBend.bend);
         });
@@ -3758,7 +3767,7 @@ const Synth = {
 
     updatePitchBend(bend) {
         Object.values(SynthState.activeVoices).forEach(voice => {
-            if (voice.updatePitchBend) {
+            if (!voice.mpe && voice.updatePitchBend) {
                 voice.updatePitchBend(bend);
             }
         });
